@@ -634,6 +634,75 @@ app.post(
   },
 );
 
+// -- POST /captions --------------------------------------------------------------
+// The Hub's Captions page (Admin › Content › Captions). Takes a final video with
+// no captions from Drive, adds the approved glass + red-fill karaoke captions
+// (captions/), and saves "<name> - Captioned.mp4" into a "Captions" folder:
+//   - video in "<Athlete>/No Captions/"  → saved to "<Athlete>/Captions/"
+//   - video anywhere else                → "Captions" folder next to the video
+// The original is never moved or changed. Nothing is uploaded unless every
+// caption line passes both checks (safe zone + filled red).
+//
+// Body: { driveFileId, callbackUrl, jobId }
+// Callback: { jobId, ok: true, fileId, webViewLink, name, folderId, check, lines }
+//         | { jobId, ok: false, error, check? }
+// Like /composite, the request stays open until the work is done so Fly keeps the
+// machine running; the Hub fires it and polls its own job row.
+const { transcribe, captionVideo } = require("./captions/job");
+
+async function captionsFolderFor(drive, fileId) {
+  const f = await drive.files.get({ fileId, supportsAllDrives: true, fields: "id, name, parents, mimeType" });
+  const parent = f.data.parents && f.data.parents[0];
+  if (!parent) throw new Error("couldn't find the folder this video is in");
+  const p = await drive.files.get({ fileId: parent, supportsAllDrives: true, fields: "id, name, parents" });
+  const inNoCaptions = /^\s*no\s*captions?\s*$/i.test(p.data.name || "");
+  const home = inNoCaptions && p.data.parents && p.data.parents[0] ? p.data.parents[0] : parent;
+  const folderId = await driveEnsureFolder(drive, "Captions", home);
+  return { file: f.data, folderId };
+}
+
+app.post("/captions", authenticate, async (req, res) => {
+  const { driveFileId, callbackUrl, jobId } = req.body || {};
+  if (!driveFileId || !callbackUrl || !jobId) {
+    return res.status(400).json({ error: "driveFileId, callbackUrl and jobId are required" });
+  }
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "pg-captions-"));
+  let srcPath = null;
+  try {
+    const drive = getDrive();
+    const { file, folderId } = await captionsFolderFor(drive, driveFileId);
+    if (!/^video\//.test(file.mimeType || "")) throw new Error(`"${file.name}" isn't a video`);
+
+    console.log(`[captions] ${jobId}: downloading ${file.name}`);
+    srcPath = await driveDownloadToTemp(drive, driveFileId);
+    console.log(`[captions] ${jobId}: transcribing`);
+    const words = await transcribe(srcPath, workDir, process.env.OPENAI_API_KEY);
+    console.log(`[captions] ${jobId}: rendering ${words.length} words`);
+    const { outPath, lines, check } = await captionVideo(srcPath, words, workDir);
+
+    if (check.problems.length) {
+      const summary = check.problems.slice(0, 3).map((p) => `"${p.line}" (${p.problem})`).join(", ");
+      throw Object.assign(new Error(`${check.problems.length} of ${check.total} caption lines failed the check: ${summary}. Nothing was saved.`), { check });
+    }
+
+    const name = `${file.name.replace(/\.[^.]+$/, "").trim()} - Captioned.mp4`;
+    await driveTrashByName(drive, name, folderId);   // re-running replaces the old copy (trash, not delete)
+    console.log(`[captions] ${jobId}: uploading ${name}`);
+    const up = await driveUpload(drive, outPath, name, folderId);
+    const result = { jobId, ok: true, fileId: up.id, webViewLink: up.webViewLink, name, folderId, check,
+                     lines: lines.map((l) => l.text) };
+    await postCallback(callbackUrl, result);
+    res.json(result);
+  } catch (err) {
+    console.error(`[captions] ${jobId}: ${err.message}`);
+    await postCallback(callbackUrl, { jobId, ok: false, error: err.message, check: err.check });
+    res.status(500).json({ error: err.message });
+  } finally {
+    cleanup(srcPath);
+    fs.rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
 app.get("/health", (_req, res) => res.json({ ok: true }));
 
 app.listen(PORT, () => console.log(`FFmpeg worker listening on :${PORT}`));

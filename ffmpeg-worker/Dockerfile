@@ -14,6 +14,8 @@ RUN npm install --production
 # Person detector for recap photo framing: YOLOX-Tiny (Megvii, Apache-2.0).
 ADD https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_tiny.onnx /app/models/yolox_tiny.onnx
 COPY index.js detect.js ./
+# Caption tool: the glass + red-fill caption engine and its font (Montserrat ExtraBold, OFL).
+COPY captions ./captions
 
 EXPOSE 3001
 CMD ["node", "index.js"]
