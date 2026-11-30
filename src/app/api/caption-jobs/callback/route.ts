@@ -1,0 +1,33 @@
+// src/app/api/caption-jobs/callback/route.ts
+// ─────────────────────────────────────────────────────────────
+// POST /api/caption-jobs/callback   (called by the FFmpeg worker, not the browser)
+// Body: { jobId, ok: true, fileId, webViewLink, name, check }
+//     | { jobId, ok: false, error, check? }
+// Flips the caption_jobs row to done / failed. Auth: x-ffmpeg-secret.
+// ─────────────────────────────────────────────────────────────
+
+import { NextRequest, NextResponse } from "next/server";
+import { createServiceSupabase } from "@/lib/supabase";
+
+export const dynamic = "force-dynamic";
+
+export async function POST(request: NextRequest) {
+  if (request.headers.get("x-ffmpeg-secret") !== process.env.FFMPEG_WORKER_SECRET) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  const body = await request.json().catch(() => ({}));
+  const { jobId, ok } = body;
+  if (!jobId) return NextResponse.json({ error: "jobId required" }, { status: 400 });
+
+  const update = ok
+    ? { status: "done", result_file_id: body.fileId ?? null, result_link: body.webViewLink ?? null,
+        result_name: body.name ?? null, checks: body.check ?? null, error: null }
+    : { status: "failed", error: String(body.error || "Something went wrong"), checks: body.check ?? null };
+
+  const { error } = await createServiceSupabase()
+    .from("caption_jobs")
+    .update({ ...update, updated_at: new Date().toISOString() })
+    .eq("id", jobId);
+  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  return NextResponse.json({ ok: true });
+}

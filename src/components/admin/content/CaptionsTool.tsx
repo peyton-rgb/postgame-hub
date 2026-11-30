@@ -1,0 +1,96 @@
+"use client";
+// Captions tool — link box, "Add captions" button, and the list of recent runs.
+// Polls /api/caption-jobs every 5 s while anything is still adding captions.
+
+import { useEffect, useState } from "react";
+import type { CaptionJob } from "@/lib/admin/content/caption-jobs";
+
+export function CaptionsTool({ initialJobs }: { initialJobs: CaptionJob[] }) {
+  const [jobs, setJobs] = useState<CaptionJob[]>(initialJobs);
+  const [link, setLink] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+
+  const anyPending = jobs.some((j) => j.status === "pending");
+  useEffect(() => {
+    if (!anyPending) return;
+    const t = setInterval(async () => {
+      const res = await fetch("/api/caption-jobs", { cache: "no-store" });
+      if (res.ok) setJobs((await res.json()).jobs);
+    }, 5000);
+    return () => clearInterval(t);
+  }, [anyPending]);
+
+  async function start(e: React.FormEvent) {
+    e.preventDefault();
+    if (!link.trim() || busy) return;
+    setBusy(true);
+    setMessage(null);
+    try {
+      const res = await fetch("/api/caption-jobs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ link }),
+      });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || "Something went wrong");
+      setJobs((prev) => [body.job, ...prev]);
+      setLink("");
+    } catch (err: any) {
+      setMessage(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div>
+      <form onSubmit={start} className="flex flex-wrap gap-2.5">
+        <label htmlFor="caption-link" className="sr-only">Drive link</label>
+        <input
+          id="caption-link"
+          value={link}
+          onChange={(e) => setLink(e.target.value)}
+          placeholder="https://drive.google.com/file/d/…"
+          className="h-[52px] min-w-0 flex-[1_1_380px] rounded-[10px] border border-stone-300 bg-white px-4 text-[15px] text-stone-900"
+        />
+        <button
+          type="submit"
+          disabled={busy || !link.trim()}
+          className="h-[52px] rounded-[10px] bg-[#07070a] px-6 text-[15px] font-semibold text-[#FAF8F5] disabled:opacity-50"
+        >
+          {busy ? "Starting…" : "Add captions"}
+        </button>
+      </form>
+      {message && <p role="alert" className="mt-3 text-[13px] text-status-bad">{message}</p>}
+
+      <ul className="mt-9 flex flex-col gap-2.5">
+        {jobs.length === 0 && (
+          <li className="text-[13px] text-stone-500">Captioned videos will show up here.</li>
+        )}
+        {jobs.map((j) => (
+          <li key={j.id} className="rounded-[10px] border border-stone-200 bg-white px-4 py-3.5 text-[14px]">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+              <span className="min-w-0 flex-[1_1_260px] truncate text-stone-900">{j.source_name || "Video"}</span>
+              {j.status === "pending" && <span className="text-stone-500">Adding captions…</span>}
+              {j.status === "done" && (
+                <>
+                  <span className="font-semibold text-status-ok">Done</span>
+                  {j.result_link && (
+                    <a href={j.result_link} target="_blank" rel="noreferrer" className="font-semibold text-[#D73F09] hover:underline">
+                      Open in Drive
+                    </a>
+                  )}
+                </>
+              )}
+              {j.status === "failed" && <span className="font-semibold text-status-bad">Needs a look</span>}
+            </div>
+            {j.status === "failed" && j.error && (
+              <p className="mt-1.5 text-[13px] text-stone-600">{j.error}</p>
+            )}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
