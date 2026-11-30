@@ -23,11 +23,11 @@ export default async function CaptionsPage() {
     .from("caption_jobs")
     .select(CAPTION_JOB_COLUMNS)
     .order("created_at", { ascending: false })
-    .limit(25);
+    .limit(50);
 
   return (
     <div className="max-w-3xl">
-      <PageHeader title="Captions" subtitle="Paste the Drive link to a final video without captions." />
+      <PageHeader title="Captions" subtitle="Paste the Drive link to a final video without captions, or to a folder of them (like an athlete's No Captions folder)." />
       <CaptionsTool initialJobs={(data ?? []) as CaptionJob[]} />
     </div>
   );
