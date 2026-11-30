@@ -1023,6 +1023,12 @@ export function CampaignRecap({
 }) {
   const [filter, setFilter] = useState("all");
   const [galleryExpanded, setGalleryExpanded] = useState(false);
+  // Collapsed gallery: every card is rendered, and the frame is clipped at the
+  // bottom of the first GALLERY_VISIBLE_COUNT cards so the shorter columns fill
+  // with the next cards instead of leaving gaps. The clip fades out at the
+  // bottom. Measured from the real layout (cards set their own heights).
+  const galleryGridRef = useRef<HTMLDivElement>(null);
+  const [galleryClipHeight, setGalleryClipHeight] = useState<number | null>(null);
   // Best-in-Class "View More" opens the reused portal metrics modal for one
   // athlete, defaulting to their Reel tab (startPostIndex) when they have one.
   const [modalData, setModalData] = useState<{ portalAthlete: PortalAthlete; startPostIndex: number } | null>(null);
@@ -2143,13 +2149,20 @@ export function CampaignRecap({
 
               const GALLERY_VISIBLE_COUNT = 10;
               const galleryIsTruncated = allEntries.length > GALLERY_VISIBLE_COUNT;
-              const visibleEntries = galleryExpanded || !galleryIsTruncated
-                ? allEntries
-                : allEntries.slice(0, GALLERY_VISIBLE_COUNT);
+              // Render everything; the collapsed state is a clipped, faded frame.
+              const visibleEntries = allEntries;
+              const galleryCollapsed = galleryIsTruncated && !galleryExpanded;
 
               return (
                 <>
-                  <div className="bic-grid" style={{ ["--bic-cols" as string]: String(cols) }}>
+                  <GalleryClip
+                    gridRef={galleryGridRef}
+                    collapsed={galleryCollapsed}
+                    visibleCount={GALLERY_VISIBLE_COUNT}
+                    clipHeight={galleryClipHeight}
+                    onMeasure={setGalleryClipHeight}
+                  >
+                  <div ref={galleryGridRef} className="bic-grid" style={{ ["--bic-cols" as string]: String(cols) }}>
                     {visibleEntries.map((entry, i) => (
                       entry.kind === "collab" ? (
                         <CollabCard
@@ -2173,10 +2186,16 @@ export function CampaignRecap({
                       )
                     ))}
                   </div>
+                  </GalleryClip>
                   {galleryIsTruncated && (
                     <div className="mt-6 flex justify-center">
                       <button
-                        onClick={() => setGalleryExpanded((v) => !v)}
+                        onClick={() => {
+                          // Collapsing jumps the page back to the gallery's top
+                          // edge, so the reader isn't left below a shrunken frame.
+                          if (galleryExpanded) galleryGridRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+                          setGalleryExpanded((v) => !v);
+                        }}
                         className="px-6 py-3 rounded-full border border-white/[0.20] bg-white/[0.04] hover:bg-white/[0.10] hover:border-white/[0.35] transition-all text-sm font-bold uppercase tracking-wider text-white inline-flex items-center gap-2"
                       >
                         {galleryExpanded ? (
@@ -3112,6 +3131,59 @@ export function CampaignRecap({
           hideMetrics={hideAthleteMetrics}
         />
       ) : null}
+    </div>
+  );
+}
+
+
+// Clips the Best-in-Class grid at the bottom edge of its first `visibleCount`
+// cards, with a fade toward the bottom, until the gallery is expanded. All
+// cards stay rendered so the dense grid backfills short columns — the frame
+// reads full edge to edge instead of ending on a ragged row with gaps.
+function GalleryClip({
+  gridRef,
+  collapsed,
+  visibleCount,
+  clipHeight,
+  onMeasure,
+  children,
+}: {
+  gridRef: { current: HTMLDivElement | null };
+  collapsed: boolean;
+  visibleCount: number;
+  clipHeight: number | null;
+  onMeasure: (h: number | null) => void;
+  children: ReactNode;
+}) {
+  useEffect(() => {
+    const grid = gridRef.current;
+    if (!grid || !collapsed) { onMeasure(null); return; }
+    const measure = () => {
+      const top = grid.getBoundingClientRect().top;
+      const cards = Array.from(grid.children).slice(0, visibleCount) as HTMLElement[];
+      let bottom = 0;
+      for (const c of cards) bottom = Math.max(bottom, c.getBoundingClientRect().bottom - top);
+      onMeasure(bottom > 0 ? Math.ceil(bottom) : null);
+    };
+    measure();
+    // Cards resize as their photos load (each sets its own row span).
+    const ro = new ResizeObserver(measure);
+    ro.observe(grid);
+    Array.from(grid.children).forEach((c) => ro.observe(c));
+    return () => ro.disconnect();
+  }, [gridRef, collapsed, visibleCount, onMeasure]);
+
+  const clipping = collapsed && clipHeight != null;
+  const fade = "linear-gradient(to bottom, #000 0, #000 calc(100% - 240px), transparent 100%)";
+  return (
+    <div
+      style={
+        clipping
+          ? { maxHeight: clipHeight, overflow: "hidden", WebkitMaskImage: fade, maskImage: fade }
+          : undefined
+      }
+    >
+      {children}
     </div>
   );
 }
