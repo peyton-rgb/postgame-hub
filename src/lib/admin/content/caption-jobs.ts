@@ -1,9 +1,14 @@
 // ============================================================
 // Captions tool (Admin › Content › Captions) — shared bits.
 // Rows live in public.caption_jobs (migration 099).
+//
+// Status flow: queued → pending (the worker is adding captions) → done | failed.
+// Jobs run one at a time: a new job, or the worker finishing one, starts the
+// next queued job (see caption-jobs-queue.ts). One worker at a time keeps the
+// FFmpeg machine from running out of memory when a whole folder is pasted.
 // ============================================================
 
-export type CaptionJobStatus = "pending" | "done" | "failed";
+export type CaptionJobStatus = "queued" | "pending" | "done" | "failed";
 
 export type CaptionJob = {
   id: string;
@@ -19,12 +24,28 @@ export type CaptionJob = {
 export const CAPTION_JOB_COLUMNS =
   "id, source_name, status, result_link, result_name, error, created_by_email, created_at";
 
-/** Pull the file id out of any Drive link (…/file/d/<id>/…, ?id=<id>, open?id=) or a bare id. */
-export function parseDriveFileId(input: string): string | null {
+export type DriveLink = { kind: "file" | "folder"; id: string };
+
+/**
+ * Read a Drive link. Handles every form people copy:
+ *   file:   …/file/d/<id>/view, …/file/u/1/d/<id>/view, open?id=<id>, uc?id=<id>
+ *   folder: …/drive/folders/<id>, …/drive/u/1/folders/<id>
+ *   a bare id (treated as a file; the server checks which it is)
+ */
+export function parseDriveLink(input: string): DriveLink | null {
   const s = String(input || "").trim();
-  const m =
-    s.match(/\/file\/d\/([A-Za-z0-9_-]{10,})/) ||
-    s.match(/[?&]id=([A-Za-z0-9_-]{10,})/) ||
-    s.match(/^([A-Za-z0-9_-]{20,})$/);
-  return m ? m[1] : null;
+  const ID = "([A-Za-z0-9_-]{10,})";
+  let m = s.match(new RegExp(`/folders/${ID}`));
+  if (m) return { kind: "folder", id: m[1] };
+  m = s.match(new RegExp(`/d/${ID}`)) || s.match(new RegExp(`[?&]id=${ID}`));
+  if (m) return { kind: "file", id: m[1] };
+  m = s.match(new RegExp(`^${ID}$`));
+  if (m && m[1].length >= 20) return { kind: "file", id: m[1] };
+  return null;
+}
+
+/** @deprecated kept for older callers; use parseDriveLink. */
+export function parseDriveFileId(input: string): string | null {
+  const l = parseDriveLink(input);
+  return l && l.kind === "file" ? l.id : null;
 }

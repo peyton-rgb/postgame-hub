@@ -1,6 +1,7 @@
 "use client";
 // Captions tool — link box, "Add captions" button, and the list of recent runs.
-// Polls /api/caption-jobs every 5 s while anything is still adding captions.
+// Polls /api/caption-jobs every 5 s while anything is waiting or adding captions.
+// A folder link queues every video in it; they run one at a time.
 
 import { useEffect, useState } from "react";
 import type { CaptionJob } from "@/lib/admin/content/caption-jobs";
@@ -10,8 +11,9 @@ export function CaptionsTool({ initialJobs }: { initialJobs: CaptionJob[] }) {
   const [link, setLink] = useState("");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
-  const anyPending = jobs.some((j) => j.status === "pending");
+  const anyPending = jobs.some((j) => j.status === "pending" || j.status === "queued");
   useEffect(() => {
     if (!anyPending) return;
     const t = setInterval(async () => {
@@ -26,6 +28,7 @@ export function CaptionsTool({ initialJobs }: { initialJobs: CaptionJob[] }) {
     if (!link.trim() || busy) return;
     setBusy(true);
     setMessage(null);
+    setError(null);
     try {
       const res = await fetch("/api/caption-jobs", {
         method: "POST",
@@ -34,10 +37,15 @@ export function CaptionsTool({ initialJobs }: { initialJobs: CaptionJob[] }) {
       });
       const body = await res.json();
       if (!res.ok) throw new Error(body.error || "Something went wrong");
-      setJobs((prev) => [body.job, ...prev]);
+      const added: CaptionJob[] = body.jobs || [];
+      setJobs((prev) => [...added, ...prev]);
       setLink("");
+      if (added.length > 1 || body.skipped) {
+        setMessage(`Added ${added.length} video${added.length === 1 ? "" : "s"}` +
+          (body.skipped ? ` (skipped ${body.skipped} already captioned)` : "") + ". They run one at a time.");
+      }
     } catch (err: any) {
-      setMessage(err.message);
+      setError(err.message);
     } finally {
       setBusy(false);
     }
@@ -51,7 +59,7 @@ export function CaptionsTool({ initialJobs }: { initialJobs: CaptionJob[] }) {
           id="caption-link"
           value={link}
           onChange={(e) => setLink(e.target.value)}
-          placeholder="https://drive.google.com/file/d/…"
+          placeholder="Link to a video, or to a folder of videos"
           className="h-[52px] min-w-0 flex-[1_1_380px] rounded-[10px] border border-stone-300 bg-white px-4 text-[15px] text-stone-900"
         />
         <button
@@ -62,7 +70,8 @@ export function CaptionsTool({ initialJobs }: { initialJobs: CaptionJob[] }) {
           {busy ? "Starting…" : "Add captions"}
         </button>
       </form>
-      {message && <p role="alert" className="mt-3 text-[13px] text-status-bad">{message}</p>}
+      {error && <p role="alert" className="mt-3 text-[13px] text-status-bad">{error}</p>}
+      {message && <p role="status" className="mt-3 text-[13px] text-stone-600">{message}</p>}
 
       <ul className="mt-9 flex flex-col gap-2.5">
         {jobs.length === 0 && (
@@ -72,6 +81,7 @@ export function CaptionsTool({ initialJobs }: { initialJobs: CaptionJob[] }) {
           <li key={j.id} className="rounded-[10px] border border-stone-200 bg-white px-4 py-3.5 text-[14px]">
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
               <span className="min-w-0 flex-[1_1_260px] truncate text-stone-900">{j.source_name || "Video"}</span>
+              {j.status === "queued" && <span className="text-stone-500">Waiting in line…</span>}
               {j.status === "pending" && <span className="text-stone-500">Adding captions…</span>}
               {j.status === "done" && (
                 <>

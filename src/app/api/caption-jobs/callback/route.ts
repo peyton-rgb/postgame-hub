@@ -3,13 +3,16 @@
 // POST /api/caption-jobs/callback   (called by the FFmpeg worker, not the browser)
 // Body: { jobId, ok: true, fileId, webViewLink, name, check }
 //     | { jobId, ok: false, error, check? }
-// Flips the caption_jobs row to done / failed. Auth: x-ffmpeg-secret.
+// Flips the caption_jobs row to done / failed, then starts the next queued job.
+// Auth: x-ffmpeg-secret.
 // ─────────────────────────────────────────────────────────────
 
 import { NextRequest, NextResponse } from "next/server";
 import { createServiceSupabase } from "@/lib/supabase";
+import { startNextCaptionJob } from "@/lib/admin/content/caption-jobs-queue";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 30;
 
 export async function POST(request: NextRequest) {
   if (request.headers.get("x-ffmpeg-secret") !== process.env.FFMPEG_WORKER_SECRET) {
@@ -29,5 +32,6 @@ export async function POST(request: NextRequest) {
     .update({ ...update, updated_at: new Date().toISOString() })
     .eq("id", jobId);
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  await startNextCaptionJob(request.nextUrl.origin);
   return NextResponse.json({ ok: true });
 }
