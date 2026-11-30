@@ -78,6 +78,7 @@ export const ADMIN_NAV: AdminNavGroup[] = [
     items: [
       { label: "Submission forms", href: "/admin/content/submissions", icon: "inbox" },
       { label: "Review & edit", href: "/admin/content/review", icon: "checkbox" },
+      { label: "Captions", href: "/admin/content/captions", icon: "chat" },
       { label: "Posting instructions", href: "/admin/content/posting", icon: "send" },
       { label: "Recap builder", href: "/admin/content/recaps", icon: "bars" },
       { label: "Run of shows", href: "/admin/content/run-of-shows", icon: "list" },
