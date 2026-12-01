@@ -16,5 +16,8 @@ primary_region = 'iad'
   min_machines_running = 0
 
 [[vm]]
-  size = 'shared-cpu-4x'
-  memory = '2gb'
+  # Dedicated cores: shared CPUs throttle long 4K caption renders ~5x
+  # (a 42s 4K video took 16 min on shared-cpu-4x). Billed per second only
+  # while running; machines auto-stop when idle.
+  size = 'performance-4x'
+  memory = '8gb'

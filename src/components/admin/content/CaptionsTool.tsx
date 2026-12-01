@@ -5,6 +5,7 @@
 
 import { useEffect, useState } from "react";
 import type { CaptionJob } from "@/lib/admin/content/caption-jobs";
+import { friendlyCaptionError } from "@/lib/admin/content/caption-jobs";
 
 export function CaptionsTool({ initialJobs }: { initialJobs: CaptionJob[] }) {
   const [jobs, setJobs] = useState<CaptionJob[]>(initialJobs);
@@ -96,7 +97,7 @@ export function CaptionsTool({ initialJobs }: { initialJobs: CaptionJob[] }) {
               {j.status === "failed" && <span className="font-semibold text-status-bad">Needs a look</span>}
             </div>
             {j.status === "failed" && j.error && (
-              <p className="mt-1.5 text-[13px] text-stone-600">{j.error}</p>
+              <p className="mt-1.5 text-[13px] text-stone-600" title={j.error}>{friendlyCaptionError(j.error)}</p>
             )}
           </li>
         ))}

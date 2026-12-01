@@ -49,3 +49,18 @@ export function parseDriveFileId(input: string): string | null {
   const l = parseDriveLink(input);
   return l && l.kind === "file" ? l.id : null;
 }
+
+/**
+ * Turn a failed job's raw error (often FFmpeg output) into one sentence Jake
+ * can act on. Messages the worker already writes in plain English pass through.
+ */
+export function friendlyCaptionError(raw: string | null): string {
+  const s = String(raw || "");
+  if (/caption lines failed the check|isn't a video|stopped before finishing|couldn't find the folder/i.test(s)) return s;
+  if (/vertical 9:16/i.test(s)) return "This video isn't vertical (9:16). Captions only work on vertical videos.";
+  if (/no speech/i.test(s)) return "No speech was found in this video, so there was nothing to caption.";
+  if (/out of memory|exited null|stopped \(SIG/i.test(s))
+    return "This video was too heavy for the caption machine. Paste the link again to retry — if it fails twice, send Peyton the link.";
+  if (/transcription failed/i.test(s)) return "Listening to the audio failed. Paste the link again to retry.";
+  return "Something went wrong adding captions. Paste the link again to retry — if it fails twice, send Peyton the link.";
+}
