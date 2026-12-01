@@ -4,18 +4,18 @@
 // Big videos (4K, iPhone HEVC) go through a "funnel" so they don't run the
 // worker out of memory:
 //
-//   1. makeProxy()     a small 1080x1920 working copy of the upload
-//   2. transcribe()    speech → words with start/end times (OpenAI Whisper),
-//                      from the small copy
-//   3. preview + check the captions are rendered onto the small copy and every
-//                      line is checked (inside Kirsten's safe-zone guide, filled
-//                      red by its last word). A failure stops here, early.
-//   4. final render    the SAME caption file is painted onto the ORIGINAL video,
-//                      once, with memory-lean encoder settings (and a leaner
+//   1. transcribe()    speech → words with start/end times (OpenAI Whisper).
+//                      Only the audio is read, so this is quick even for 4K.
+//   2. preview + check ONE pass over the original makes a small 1080x1920
+//                      working copy AND the same copy with captions; every line
+//                      is checked on those (inside Kirsten's safe-zone guide,
+//                      filled red by its last word). A failure stops here, early.
+//   3. final render    the SAME caption file is painted onto the ORIGINAL video,
+//                      once, with fast, memory-lean encoder settings (and a leaner
 //                      retry if the machine still runs out of memory). The
 //                      caption file is laid out on a 1080x1920 canvas, so it
 //                      scales to any resolution and lands in the same place.
-//   5. spot check      a few lines are checked again on the full-quality output.
+//   4. spot check      a few lines are checked again on the full-quality output.
 //
 // index.js handles Drive (download, "Captions" folder, upload) and only uploads
 // when every check passes.
@@ -61,20 +61,24 @@ async function probe(videoPath) {
   return { width, height, duration: Number(j.format.duration) };
 }
 
-// -- 1. Small working copy -----------------------------------------------------
+// -- Small working copy + captioned preview (one pass) --------------------------
 
-/** 1080x1920 copy used for transcription, preview and checks. Fast settings:
- *  nobody downloads this file, it only has to look like the original. */
-async function makeProxy(srcPath, workDir) {
+/** Reads the big original ONCE and writes two 1080x1920 files: a plain working
+ *  copy and the same copy with captions. They're only used for the checks, so
+ *  they use the quickest settings. */
+async function makeProxyAndPreview(srcPath, assPath, workDir) {
   const proxy = path.join(workDir, "proxy.mp4");
+  const preview = path.join(workDir, "preview.mp4");
   await run("ffmpeg", ["-y", "-nostats", "-v", "error", "-threads", "2", "-i", srcPath,
-    "-vf", `scale=${W}:${H}:flags=bicubic,format=yuv420p`,
-    "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-threads", "2",
-    "-c:a", "aac", "-b:a", "128k", proxy]);
-  return proxy;
+    "-filter_complex",
+    `[0:v]scale=${W}:${H}:flags=bicubic,format=yuv420p,split[plain][tocap];` +
+    `[tocap]subtitles=${assPath}:fontsdir=${FONTS_DIR}[cap]`,
+    "-map", "[plain]", "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-threads", "2", proxy,
+    "-map", "[cap]", "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-threads", "2", preview]);
+  return { proxy, preview };
 }
 
-// -- 2. Transcription ---------------------------------------------------------
+// -- 1. Transcription ---------------------------------------------------------
 
 /** Whisper's word list has no punctuation; copy it back from the full text so
  *  lines can break at the ends of sentences like the approved style does. */
@@ -111,7 +115,7 @@ async function transcribe(videoPath, workDir, apiKey) {
   return restorePunctuation(words, j.text);
 }
 
-// -- 3. Checks ------------------------------------------------------------------
+// -- Checks ------------------------------------------------------------------
 
 async function grabFrame(videoPath, t) {
   return run("ffmpeg", ["-v", "error", "-ss", t.toFixed(3), "-i", videoPath, "-frames:v", "1",
@@ -148,16 +152,17 @@ async function checkLines(originalPath, captionedPath, lines) {
   return { total: lines.length, passed: lines.length - problems.length, problems };
 }
 
-// -- 4. Rendering ---------------------------------------------------------------
+// -- Rendering ---------------------------------------------------------------
 
 function subtitlesFilter(assPath) {
   return `format=yuv420p,subtitles=${assPath}:fontsdir=${FONTS_DIR}`;
 }
 
 /** Full-quality render settings. Picture quality is set by crf 16 in every
- *  try; the later tries only hold fewer frames in memory at once (the file
- *  comes out a few percent bigger). Measured on a 10-bit HEVC 4K file:
- *  live settings ~1.45 GB, "lean" ~0.95 GB, "leanest" ~0.6 GB. */
+ *  try. "veryfast" is ~2.2x quicker than "medium" with a 99.6% matching
+ *  picture (SSIM) and the same memory. The second try only holds fewer frames
+ *  in memory at once. Measured on a 10-bit HEVC 4K file: old live settings
+ *  ~1.45 GB, "lean" ~0.97 GB, "leanest" ~0.6 GB. */
 const FINAL_TRIES = [
   { name: "lean", decodeThreads: "2", encodeThreads: "2", x264: "rc-lookahead=10:sync-lookahead=0" },
   { name: "leanest", decodeThreads: "1", encodeThreads: "1", x264: "rc-lookahead=5:sync-lookahead=0:ref=1:bframes=1" },
@@ -169,7 +174,7 @@ async function renderFinal(srcPath, assPath, outPath, log) {
     try {
       await run("ffmpeg", ["-y", "-nostats", "-v", "error", "-threads", t.decodeThreads, "-i", srcPath,
         "-filter_threads", "1", "-vf", subtitlesFilter(assPath),
-        "-c:v", "libx264", "-preset", "medium", "-crf", "16", "-threads", t.encodeThreads,
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-threads", t.encodeThreads,
         "-x264-params", t.x264,
         "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", outPath]);
       return t.name;
@@ -210,11 +215,7 @@ async function captionJob(srcPath, workDir, { apiKey, log = () => {} } = {}) {
   }
   log(`source is ${source.width}x${source.height}, ${Math.round(source.duration)}s`);
 
-  const proxy = source.width > W
-    ? await clock("small copy", () => makeProxy(srcPath, workDir))
-    : srcPath; // already 1080 wide or smaller: work on it directly
-
-  const words = await clock("transcribe", () => transcribe(proxy, workDir, apiKey));
+  const words = await clock("transcribe", () => transcribe(srcPath, workDir, apiKey));
   if (!words.length) throw new Error("no speech found in the video");
 
   const { ass, lines } = buildAss(words);
@@ -225,19 +226,17 @@ async function captionJob(srcPath, workDir, { apiKey, log = () => {} } = {}) {
 
   // Already small (1080 wide or less): the final render IS cheap, so render it
   // once and check every line on it — no separate preview needed.
-  if (proxy === srcPath) {
+  if (source.width <= W) {
     const settings = await clock("render", () => renderFinal(srcPath, assPath, outPath, log));
     const check = await clock("check", () => checkLines(srcPath, outPath, lines));
     check.final = { settings, width: source.width, height: source.height, timings };
     return { outPath: check.problems.length ? null : outPath, lines, check, timings, source };
   }
 
-  // Big video: preview on the small copy + full check of every line.
-  const previewPath = path.join(workDir, "preview.mp4");
-  const check = await clock("preview + check", async () => {
-    await run("ffmpeg", ["-y", "-nostats", "-v", "error", "-i", proxy, "-vf", subtitlesFilter(assPath),
-      "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-an", previewPath]);
-    return checkLines(proxy, previewPath, lines);
+  // Big video: small copy + captioned preview in one pass, then check every line.
+  const check = await clock("small copy + preview + check", async () => {
+    const { proxy, preview } = await makeProxyAndPreview(srcPath, assPath, workDir);
+    return checkLines(proxy, preview, lines);
   });
   if (check.problems.length) return { outPath: null, lines, check, timings, source };
 
@@ -270,4 +269,4 @@ async function captionVideo(srcPath, words, workDir) {
   return { outPath, lines, check };
 }
 
-module.exports = { captionJob, transcribe, captionVideo, checkLines, restorePunctuation, insideSafeZone, probe, makeProxy };
+module.exports = { captionJob, transcribe, captionVideo, checkLines, restorePunctuation, insideSafeZone, probe, makeProxyAndPreview };
