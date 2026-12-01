@@ -4,19 +4,34 @@
 // startNextCaptionJob() hands the oldest queued job to the FFmpeg worker,
 // unless the worker is already busy with one. It's called when jobs are added
 // and when the worker reports a job finished, so a pasted folder works through
-// its videos one after another. A job stuck "pending" for over 15 minutes (the
-// worker crashed or restarted) no longer blocks the line.
+// its videos one after another. A job stuck "pending" for over 30 minutes (the
+// worker crashed or was stopped) is marked failed so it stops spinning, and no
+// longer blocks the line.
 // ============================================================
 
 import { createServiceSupabase } from "@/lib/supabase";
 
-const STUCK_AFTER_MS = 15 * 60 * 1000;
+const STUCK_AFTER_MS = 30 * 60 * 1000;   // a big 4K file can take 10+ minutes
+
+/** Mark jobs that have been "Adding captions…" too long as failed, so they stop spinning. */
+export async function failStuckCaptionJobs(): Promise<number> {
+  const before = new Date(Date.now() - STUCK_AFTER_MS).toISOString();
+  const { data } = await createServiceSupabase()
+    .from("caption_jobs")
+    .update({ status: "failed", updated_at: new Date().toISOString(),
+              error: "The video worker stopped before finishing. Paste the link again to retry." })
+    .eq("status", "pending")
+    .lt("updated_at", before)
+    .select("id");
+  return (data || []).length;
+}
 
 export async function startNextCaptionJob(origin: string): Promise<void> {
   const workerUrl = process.env.FFMPEG_WORKER_URL;
   const workerSecret = process.env.FFMPEG_WORKER_SECRET;
   if (!workerUrl || !workerSecret) return;
   const supabase = createServiceSupabase();
+  await failStuckCaptionJobs();
 
   const since = new Date(Date.now() - STUCK_AFTER_MS).toISOString();
   const { count: busy } = await supabase
