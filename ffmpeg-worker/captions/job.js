@@ -69,12 +69,12 @@ async function probe(videoPath) {
 async function makeProxyAndPreview(srcPath, assPath, workDir) {
   const proxy = path.join(workDir, "proxy.mp4");
   const preview = path.join(workDir, "preview.mp4");
-  await run("ffmpeg", ["-y", "-nostats", "-v", "error", "-threads", "2", "-i", srcPath,
+  await run("ffmpeg", ["-y", "-nostats", "-v", "error", "-i", srcPath,
     "-filter_complex",
     `[0:v]scale=${W}:${H}:flags=bicubic,format=yuv420p,split[plain][tocap];` +
     `[tocap]subtitles=${assPath}:fontsdir=${FONTS_DIR}[cap]`,
-    "-map", "[plain]", "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-threads", "2", proxy,
-    "-map", "[cap]", "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-threads", "2", preview]);
+    "-map", "[plain]", "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", proxy,
+    "-map", "[cap]", "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", preview]);
   return { proxy, preview };
 }
 
@@ -164,6 +164,8 @@ function subtitlesFilter(assPath) {
  *  in memory at once. Measured on a 10-bit HEVC 4K file: old live settings
  *  ~1.45 GB, "lean" ~0.97 GB, "leanest" ~0.6 GB. */
 const FINAL_TRIES = [
+  // All cores ("0" = let ffmpeg pick). Needs ~1.5 GB on 4K; the worker has 8 GB.
+  { name: "full speed", decodeThreads: "0", encodeThreads: "0", x264: "rc-lookahead=10:sync-lookahead=0" },
   { name: "lean", decodeThreads: "2", encodeThreads: "2", x264: "rc-lookahead=10:sync-lookahead=0" },
   { name: "leanest", decodeThreads: "1", encodeThreads: "1", x264: "rc-lookahead=5:sync-lookahead=0:ref=1:bframes=1" },
 ];
