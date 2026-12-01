@@ -648,7 +648,7 @@ app.post(
 //         | { jobId, ok: false, error, check? }
 // Like /composite, the request stays open until the work is done so Fly keeps the
 // machine running; the Hub fires it and polls its own job row.
-const { transcribe, captionVideo } = require("./captions/job");
+const { captionJob } = require("./captions/job");
 
 // -- Keeping the machine awake during a long job --------------------------------
 // fly.toml has auto_stop_machines = 'stop': Fly stops a machine once no
@@ -705,10 +705,10 @@ app.post("/captions", authenticate, async (req, res) => {
 
     console.log(`[captions] ${jobId}: downloading ${file.name}`);
     srcPath = await driveDownloadToTemp(drive, driveFileId);
-    console.log(`[captions] ${jobId}: transcribing`);
-    const words = await transcribe(srcPath, workDir, process.env.OPENAI_API_KEY);
-    console.log(`[captions] ${jobId}: rendering ${words.length} words`);
-    const { outPath, lines, check } = await captionVideo(srcPath, words, workDir);
+    const { outPath, lines, check } = await captionJob(srcPath, workDir, {
+      apiKey: process.env.OPENAI_API_KEY,
+      log: (msg) => console.log(`[captions] ${jobId}: ${msg}`),
+    });
 
     if (check.problems.length) {
       const summary = check.problems.slice(0, 3).map((p) => `"${p.line}" (${p.problem})`).join(", ");
