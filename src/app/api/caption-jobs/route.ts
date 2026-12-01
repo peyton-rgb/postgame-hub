@@ -26,9 +26,11 @@ export const maxDuration = 30;
 
 const FOLDER = "application/vnd.google-apps.folder";
 
-export async function GET() {
+export async function GET(request: NextRequest) {
   const actor = await getAdminActor("staff");
   if (!actor) return NextResponse.json({ error: "Not authorized" }, { status: 401 });
+  // The page polls this while anything is in line: clear stuck jobs and keep the line moving.
+  await startNextCaptionJob(request.nextUrl.origin);
   const { data, error } = await createServiceSupabase()
     .from("caption_jobs")
     .select(CAPTION_JOB_COLUMNS)

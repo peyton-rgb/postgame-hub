@@ -650,6 +650,35 @@ app.post(
 // machine running; the Hub fires it and polls its own job row.
 const { transcribe, captionVideo } = require("./captions/job");
 
+// -- Keeping the machine awake during a long job --------------------------------
+// fly.toml has auto_stop_machines = 'stop': Fly stops a machine once no
+// connection is open to it. The Hub starts a caption job and hangs up right away,
+// so a long job (a big 4K file) was being stopped mid-render and never reported
+// back. While a caption job runs, the machine holds one connection open to ITSELF
+// through Fly's proxy (fly-force-instance-id pins it to this machine), so Fly sees
+// it as busy. The connection closes when the job ends and auto-stop works as before.
+app.get("/_hold", authenticate, (req, res) => {
+  res.setHeader("Content-Type", "text/plain");
+  res.write("holding\n");
+  console.log(`[hold] machine held awake for ${req.query.job}`);
+  const tick = setInterval(() => res.write("."), 20000); // keep bytes flowing past idle timeouts
+  req.on("close", () => { clearInterval(tick); console.log(`[hold] released for ${req.query.job}`); });
+});
+
+function holdMachineAwake(label) {
+  const app_ = process.env.FLY_APP_NAME, machine = process.env.FLY_MACHINE_ID;
+  if (!app_ || !machine) return () => {};          // not on Fly (local runs): nothing to do
+  const ctrl = new AbortController();
+  const base = process.env.HOLD_BASE_URL || `https://${app_}.fly.dev`;   // HOLD_BASE_URL: local testing only
+  fetch(`${base}/_hold?job=${encodeURIComponent(label)}`, {
+    headers: { "fly-force-instance-id": machine, "x-ffmpeg-secret": FFMPEG_WORKER_SECRET },
+    signal: ctrl.signal,
+  })
+    .then(async (r) => { const rd = r.body && r.body.getReader(); if (rd) while (!(await rd.read()).done) {} })
+    .catch(() => {});                                 // aborted at the end of the job, or failed: fine
+  return () => ctrl.abort();
+}
+
 async function captionsFolderFor(drive, fileId) {
   const f = await drive.files.get({ fileId, supportsAllDrives: true, fields: "id, name, parents, mimeType" });
   const parent = f.data.parents && f.data.parents[0];
@@ -668,6 +697,7 @@ app.post("/captions", authenticate, async (req, res) => {
   }
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "pg-captions-"));
   let srcPath = null;
+  const release = holdMachineAwake(jobId);
   try {
     const drive = getDrive();
     const { file, folderId } = await captionsFolderFor(drive, driveFileId);
@@ -698,6 +728,7 @@ app.post("/captions", authenticate, async (req, res) => {
     await postCallback(callbackUrl, { jobId, ok: false, error: err.message, check: err.check });
     res.status(500).json({ error: err.message });
   } finally {
+    release();
     cleanup(srcPath);
     fs.rmSync(workDir, { recursive: true, force: true });
   }
