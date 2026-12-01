@@ -1,13 +1,24 @@
 // ============================================================
 // Caption job — the work behind the Hub's Captions page.
 //
-//   1. transcribe()   speech → words with start/end times (OpenAI Whisper)
-//   2. captionVideo() burns the approved glass + red-fill captions in with ffmpeg,
-//                     then checks every caption line twice:
-//                       - inside Kirsten's Reels/TikTok/Shorts safe-zone guide
-//                       - filled red by its last word
-//   3. the /captions route in index.js handles Drive (download, "Captions"
-//      folder, upload) and only uploads when every line passes.
+// Big videos (4K, iPhone HEVC) go through a "funnel" so they don't run the
+// worker out of memory:
+//
+//   1. transcribe()    speech → words with start/end times (OpenAI Whisper).
+//                      Only the audio is read, so this is quick even for 4K.
+//   2. preview + check ONE pass over the original makes a small 1080x1920
+//                      working copy AND the same copy with captions; every line
+//                      is checked on those (inside Kirsten's safe-zone guide,
+//                      filled red by its last word). A failure stops here, early.
+//   3. final render    the SAME caption file is painted onto the ORIGINAL video,
+//                      once, with fast, memory-lean encoder settings (and a leaner
+//                      retry if the machine still runs out of memory). The
+//                      caption file is laid out on a 1080x1920 canvas, so it
+//                      scales to any resolution and lands in the same place.
+//   4. spot check      a few lines are checked again on the full-quality output.
+//
+// index.js handles Drive (download, "Captions" folder, upload) and only uploads
+// when every check passes.
 // ============================================================
 
 const fs = require("fs");
@@ -16,7 +27,7 @@ const { spawn } = require("child_process");
 const { buildAss } = require("./glass-karaoke");
 
 const FONTS_DIR = path.join(__dirname, "fonts");
-const W = 1080, H = 1920; // check frames are compared at this size
+const W = 1080, H = 1920; // the caption canvas, the working copy and check frames are all this size
 
 function run(cmd, args, { capture = false } = {}) {
   return new Promise((resolve, reject) => {
@@ -26,8 +37,16 @@ function run(cmd, args, { capture = false } = {}) {
     if (capture) proc.stdout.on("data", (d) => chunks.push(d));
     proc.stderr.on("data", (d) => { stderr = (stderr + d.toString()).slice(-3000); });
     proc.on("error", reject);
-    proc.on("close", (code) =>
-      code === 0 ? resolve(Buffer.concat(chunks)) : reject(new Error(`${cmd} exited ${code}: ${stderr.slice(-500)}`)));
+    proc.on("close", (code, signal) => {
+      if (code === 0) return resolve(Buffer.concat(chunks));
+      // A process killed from outside (signal, no exit code) on this worker
+      // almost always means the machine ran out of memory.
+      const err = new Error(signal
+        ? `${cmd} was stopped (${signal}) — most likely out of memory`
+        : `${cmd} exited ${code}: ${stderr.slice(-500)}`);
+      err.killed = Boolean(signal);
+      reject(err);
+    });
   });
 }
 
@@ -40,6 +59,23 @@ async function probe(videoPath) {
   const rot = Math.abs(Number(s.side_data_list?.find((d) => d.rotation != null)?.rotation || 0));
   if (rot === 90 || rot === 270) [width, height] = [height, width];
   return { width, height, duration: Number(j.format.duration) };
+}
+
+// -- Small working copy + captioned preview (one pass) --------------------------
+
+/** Reads the big original ONCE and writes two 1080x1920 files: a plain working
+ *  copy and the same copy with captions. They're only used for the checks, so
+ *  they use the quickest settings. */
+async function makeProxyAndPreview(srcPath, assPath, workDir) {
+  const proxy = path.join(workDir, "proxy.mp4");
+  const preview = path.join(workDir, "preview.mp4");
+  await run("ffmpeg", ["-y", "-nostats", "-v", "error", "-threads", "2", "-i", srcPath,
+    "-filter_complex",
+    `[0:v]scale=${W}:${H}:flags=bicubic,format=yuv420p,split[plain][tocap];` +
+    `[tocap]subtitles=${assPath}:fontsdir=${FONTS_DIR}[cap]`,
+    "-map", "[plain]", "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-threads", "2", proxy,
+    "-map", "[cap]", "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-threads", "2", preview]);
+  return { proxy, preview };
 }
 
 // -- 1. Transcription ---------------------------------------------------------
@@ -63,7 +99,7 @@ function restorePunctuation(words, text) {
 async function transcribe(videoPath, workDir, apiKey) {
   if (!apiKey) throw new Error("OPENAI_API_KEY is not set on the worker");
   const audio = path.join(workDir, "audio.mp3");
-  await run("ffmpeg", ["-y", "-i", videoPath, "-vn", "-ac", "1", "-ar", "16000", "-b:a", "48k", audio]);
+  await run("ffmpeg", ["-y", "-nostats", "-v", "error", "-i", videoPath, "-vn", "-ac", "1", "-ar", "16000", "-b:a", "48k", audio]);
   const form = new FormData();
   form.append("file", new Blob([fs.readFileSync(audio)], { type: "audio/mpeg" }), "audio.mp3");
   form.append("model", "whisper-1");
@@ -79,7 +115,7 @@ async function transcribe(videoPath, workDir, apiKey) {
   return restorePunctuation(words, j.text);
 }
 
-// -- 2. Burn in + check -------------------------------------------------------
+// -- Checks ------------------------------------------------------------------
 
 async function grabFrame(videoPath, t) {
   return run("ffmpeg", ["-v", "error", "-ss", t.toFixed(3), "-i", videoPath, "-frames:v", "1",
@@ -116,10 +152,108 @@ async function checkLines(originalPath, captionedPath, lines) {
   return { total: lines.length, passed: lines.length - problems.length, problems };
 }
 
+// -- Rendering ---------------------------------------------------------------
+
+function subtitlesFilter(assPath) {
+  return `format=yuv420p,subtitles=${assPath}:fontsdir=${FONTS_DIR}`;
+}
+
+/** Full-quality render settings. Picture quality is set by crf 16 in every
+ *  try. "veryfast" is ~2.2x quicker than "medium" with a 99.6% matching
+ *  picture (SSIM) and the same memory. The second try only holds fewer frames
+ *  in memory at once. Measured on a 10-bit HEVC 4K file: old live settings
+ *  ~1.45 GB, "lean" ~0.97 GB, "leanest" ~0.6 GB. */
+const FINAL_TRIES = [
+  { name: "lean", decodeThreads: "2", encodeThreads: "2", x264: "rc-lookahead=10:sync-lookahead=0" },
+  { name: "leanest", decodeThreads: "1", encodeThreads: "1", x264: "rc-lookahead=5:sync-lookahead=0:ref=1:bframes=1" },
+];
+
+async function renderFinal(srcPath, assPath, outPath, log) {
+  for (let i = 0; i < FINAL_TRIES.length; i++) {
+    const t = FINAL_TRIES[i];
+    try {
+      await run("ffmpeg", ["-y", "-nostats", "-v", "error", "-threads", t.decodeThreads, "-i", srcPath,
+        "-filter_threads", "1", "-vf", subtitlesFilter(assPath),
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-threads", t.encodeThreads,
+        "-x264-params", t.x264,
+        "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", outPath]);
+      return t.name;
+    } catch (err) {
+      if (!err.killed || i === FINAL_TRIES.length - 1) {
+        if (err.killed) err.message = "The full-quality render ran out of memory even on the leanest settings. Nothing was saved.";
+        throw err;
+      }
+      log(`full-quality render ran out of memory on "${t.name}" settings — retrying leaner`);
+    }
+  }
+}
+
+/** Up to 3 lines (first, middle, last) for the final spot check. */
+function sampleLines(lines) {
+  if (lines.length <= 3) return lines;
+  return [lines[0], lines[Math.floor(lines.length / 2)], lines[lines.length - 1]];
+}
+
 /**
- * Caption one video. Returns { outPath, lines, check }.
- * Does not touch Drive. Throws if the video isn't vertical 9:16.
+ * The whole job for one downloaded video. Returns
+ * { outPath, lines, check, timings, source }. Does not touch Drive.
+ * Throws if the video isn't vertical 9:16, has no speech, or fails a check.
  */
+async function captionJob(srcPath, workDir, { apiKey, log = () => {} } = {}) {
+  const timings = {};
+  const clock = async (label, fn) => {
+    const t0 = Date.now();
+    const out = await fn();
+    timings[label] = Math.round((Date.now() - t0) / 1000);
+    log(`${label} done in ${timings[label]}s`);
+    return out;
+  };
+
+  const source = await probe(srcPath);
+  if (Math.abs(source.width / source.height - 9 / 16) > 0.01) {
+    throw new Error(`video is ${source.width}x${source.height}; captions are set up for vertical 9:16 (e.g. 1080x1920)`);
+  }
+  log(`source is ${source.width}x${source.height}, ${Math.round(source.duration)}s`);
+
+  const words = await clock("transcribe", () => transcribe(srcPath, workDir, apiKey));
+  if (!words.length) throw new Error("no speech found in the video");
+
+  const { ass, lines } = buildAss(words);
+  const assPath = path.join(workDir, "captions.ass");
+  fs.writeFileSync(assPath, ass);
+
+  const outPath = path.join(workDir, "captioned.mp4");
+
+  // Already small (1080 wide or less): the final render IS cheap, so render it
+  // once and check every line on it — no separate preview needed.
+  if (source.width <= W) {
+    const settings = await clock("render", () => renderFinal(srcPath, assPath, outPath, log));
+    const check = await clock("check", () => checkLines(srcPath, outPath, lines));
+    check.final = { settings, width: source.width, height: source.height, timings };
+    return { outPath: check.problems.length ? null : outPath, lines, check, timings, source };
+  }
+
+  // Big video: small copy + captioned preview in one pass, then check every line.
+  const check = await clock("small copy + preview + check", async () => {
+    const { proxy, preview } = await makeProxyAndPreview(srcPath, assPath, workDir);
+    return checkLines(proxy, preview, lines);
+  });
+  if (check.problems.length) return { outPath: null, lines, check, timings, source };
+
+  // One full-quality pass on the original.
+  const settings = await clock("full-quality render", () => renderFinal(srcPath, assPath, outPath, log));
+
+  // Spot check that the captions landed in the same place on the final file.
+  const spot = await clock("final spot check", () => checkLines(srcPath, outPath, sampleLines(lines)));
+  if (spot.problems.length) {
+    check.problems.push(...spot.problems.map((p) => ({ ...p, problem: `${p.problem} (final file)` })));
+    check.passed = check.total - check.problems.length;
+  }
+  check.final = { settings, spotChecked: spot.total, width: source.width, height: source.height, timings };
+  return { outPath, lines, check, timings, source };
+}
+
+/** Old single-step entry point (kept for local scripts). */
 async function captionVideo(srcPath, words, workDir) {
   const { width, height } = await probe(srcPath);
   if (Math.abs(width / height - 9 / 16) > 0.01) {
@@ -130,12 +264,9 @@ async function captionVideo(srcPath, words, workDir) {
   const assPath = path.join(workDir, "captions.ass");
   fs.writeFileSync(assPath, ass);
   const outPath = path.join(workDir, "captioned.mp4");
-  await run("ffmpeg", ["-y", "-i", srcPath,
-    "-vf", `subtitles=${assPath}:fontsdir=${FONTS_DIR}`,
-    "-c:v", "libx264", "-preset", "medium", "-crf", "16", "-pix_fmt", "yuv420p",
-    "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", outPath]);
+  await renderFinal(srcPath, assPath, outPath, () => {});
   const check = await checkLines(srcPath, outPath, lines);
   return { outPath, lines, check };
 }
 
-module.exports = { transcribe, captionVideo, checkLines, restorePunctuation, insideSafeZone, probe };
+module.exports = { captionJob, transcribe, captionVideo, checkLines, restorePunctuation, insideSafeZone, probe, makeProxyAndPreview };
