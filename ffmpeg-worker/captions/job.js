@@ -52,13 +52,26 @@ function run(cmd, args, { capture = false } = {}) {
 
 async function probe(videoPath) {
   const out = await run("ffprobe", ["-v", "error", "-select_streams", "v:0",
-    "-show_entries", "stream=width,height:stream_side_data=rotation:format=duration", "-of", "json", videoPath], { capture: true });
+    "-show_entries", "stream=width,height,duration:stream_side_data=rotation:format=duration", "-of", "json", videoPath], { capture: true });
   const j = JSON.parse(out.toString());
   const s = j.streams[0];
   let { width, height } = s;
   const rot = Math.abs(Number(s.side_data_list?.find((d) => d.rotation != null)?.rotation || 0));
   if (rot === 90 || rot === 270) [width, height] = [height, width];
-  return { width, height, duration: Number(j.format.duration) };
+  // The PICTURE's length, not the file's: the audio track often runs a few
+  // frames (or seconds) past the last video frame.
+  const duration = Number(s.duration) || Number(j.format.duration);
+  return { width, height, duration };
+}
+
+/** Words timed past the last frame can never be shown. Drop words that start
+ *  in the last 0.1 s and end the rest on screen, so the last line is visible. */
+function fitWordsToVideo(words, duration) {
+  if (!(duration > 0)) return words;
+  const lastShown = duration - 0.04;
+  return words
+    .filter((w) => w.start < duration - 0.1)
+    .map((w) => (w.end > lastShown ? { ...w, end: Math.max(w.start + 0.05, lastShown) } : w));
 }
 
 // -- Small working copy + captioned preview (one pass) --------------------------
@@ -131,10 +144,11 @@ function insideSafeZone(x1, y1, x2, y2) {
 
 /** Compare each line's last moment in the original vs the captioned video:
  *  the pixels that changed are the caption. */
-async function checkLines(originalPath, captionedPath, lines) {
+async function checkLines(originalPath, captionedPath, lines, duration = Infinity) {
   const problems = [];
   for (const line of lines) {
-    const t = Math.max(0, line.end - 0.05);
+    // Last moment the line is fully on screen, never past the final frame.
+    const t = Math.max(line.start, Math.min(line.end - 0.05, duration - 0.1), 0);
     const [a, b] = await Promise.all([grabFrame(captionedPath, t), grabFrame(originalPath, t)]);
     let x1 = W, y1 = H, x2 = -1, y2 = -1, changed = 0, red = 0;
     for (let i = 0, p = 0; i < a.length; i += 3, p++) {
@@ -217,7 +231,8 @@ async function captionJob(srcPath, workDir, { apiKey, log = () => {} } = {}) {
   }
   log(`source is ${source.width}x${source.height}, ${Math.round(source.duration)}s`);
 
-  const words = await clock("transcribe", () => transcribe(srcPath, workDir, apiKey));
+  const heard = await clock("transcribe", () => transcribe(srcPath, workDir, apiKey));
+  const words = fitWordsToVideo(heard, source.duration);
   if (!words.length) throw new Error("no speech found in the video");
 
   const { ass, lines } = buildAss(words);
@@ -230,7 +245,7 @@ async function captionJob(srcPath, workDir, { apiKey, log = () => {} } = {}) {
   // once and check every line on it — no separate preview needed.
   if (source.width <= W) {
     const settings = await clock("render", () => renderFinal(srcPath, assPath, outPath, log));
-    const check = await clock("check", () => checkLines(srcPath, outPath, lines));
+    const check = await clock("check", () => checkLines(srcPath, outPath, lines, source.duration));
     check.final = { settings, width: source.width, height: source.height, timings };
     return { outPath: check.problems.length ? null : outPath, lines, check, timings, source };
   }
@@ -238,7 +253,7 @@ async function captionJob(srcPath, workDir, { apiKey, log = () => {} } = {}) {
   // Big video: small copy + captioned preview in one pass, then check every line.
   const check = await clock("small copy + preview + check", async () => {
     const { proxy, preview } = await makeProxyAndPreview(srcPath, assPath, workDir);
-    return checkLines(proxy, preview, lines);
+    return checkLines(proxy, preview, lines, source.duration);
   });
   if (check.problems.length) return { outPath: null, lines, check, timings, source };
 
@@ -246,7 +261,7 @@ async function captionJob(srcPath, workDir, { apiKey, log = () => {} } = {}) {
   const settings = await clock("full-quality render", () => renderFinal(srcPath, assPath, outPath, log));
 
   // Spot check that the captions landed in the same place on the final file.
-  const spot = await clock("final spot check", () => checkLines(srcPath, outPath, sampleLines(lines)));
+  const spot = await clock("final spot check", () => checkLines(srcPath, outPath, sampleLines(lines), source.duration));
   if (spot.problems.length) {
     check.problems.push(...spot.problems.map((p) => ({ ...p, problem: `${p.problem} (final file)` })));
     check.passed = check.total - check.problems.length;
@@ -257,17 +272,18 @@ async function captionJob(srcPath, workDir, { apiKey, log = () => {} } = {}) {
 
 /** Old single-step entry point (kept for local scripts). */
 async function captionVideo(srcPath, words, workDir) {
-  const { width, height } = await probe(srcPath);
+  const { width, height, duration } = await probe(srcPath);
   if (Math.abs(width / height - 9 / 16) > 0.01) {
     throw new Error(`video is ${width}x${height}; captions are set up for vertical 9:16 (e.g. 1080x1920)`);
   }
+  words = fitWordsToVideo(words, duration);
   if (!words.length) throw new Error("no speech found in the video");
   const { ass, lines } = buildAss(words);
   const assPath = path.join(workDir, "captions.ass");
   fs.writeFileSync(assPath, ass);
   const outPath = path.join(workDir, "captioned.mp4");
   await renderFinal(srcPath, assPath, outPath, () => {});
-  const check = await checkLines(srcPath, outPath, lines);
+  const check = await checkLines(srcPath, outPath, lines, duration);
   return { outPath, lines, check };
 }
 
