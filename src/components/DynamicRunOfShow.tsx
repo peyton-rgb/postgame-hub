@@ -280,7 +280,7 @@ export function DynamicRunOfShowDetail({
             <div className="text-xs font-bold uppercase tracking-[1.5px] text-[#D73F09] mb-3">
               Who to look for
             </div>
-            <div className={`grid gap-3 ${athletePhotos.length > 1 ? "grid-cols-2" : "grid-cols-1"}`}>
+            <div className={`mx-auto grid gap-3 ${athletePhotos.length > 1 ? "grid-cols-2 max-w-[560px]" : "grid-cols-1 max-w-[360px]"}`}>
               {athletePhotos.map((url, i) => (
                 <figure key={url + i} className="m-0">
                   <img
