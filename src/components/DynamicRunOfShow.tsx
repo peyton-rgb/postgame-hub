@@ -1,5 +1,7 @@
 "use client";
 
+import type React from "react";
+
 import Image from "next/image";
 import type { RunOfShow, RosShoot, RosShotSection, RosTimelineItem, RosContact } from "@/lib/types";
 import { UploadBox, parseCrew } from "@/components/run-of-show/UploadBox";
@@ -105,6 +107,32 @@ function PhoneLink({ raw }: { raw: string }) {
       </a>
     </div>
   );
+}
+
+// Shot-list lines may carry a link written as [label](https://...);
+// render it as a tappable link, everything else as plain text.
+function ShotText({ text }: { text: string }) {
+  const parts: React.ReactNode[] = [];
+  const re = /\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g;
+  let last = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text))) {
+    if (m.index > last) parts.push(text.slice(last, m.index));
+    parts.push(
+      <a
+        key={m.index}
+        href={m[2]}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="font-bold text-[#D73F09] underline underline-offset-2"
+      >
+        {m[1]}
+      </a>
+    );
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) parts.push(text.slice(last));
+  return <>{parts}</>;
 }
 
 // Free text that may contain a US phone number (shot-list headings):
@@ -536,7 +564,7 @@ export function DynamicRunOfShowDetail({
                         className="px-5 py-3 flex items-start gap-3 text-sm"
                       >
                         <span className="w-5 h-5 rounded border border-gray-300 flex-shrink-0 mt-0.5" />
-                        <span className="text-gray-700">{shot}</span>
+                        <span className="text-gray-700"><ShotText text={shot} /></span>
                       </li>
                     ))}
                   </ul>
