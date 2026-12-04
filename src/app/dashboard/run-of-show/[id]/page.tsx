@@ -129,6 +129,49 @@ function ShootModal({
     setForm(shoot || {});
   }, [shoot]);
 
+  const [photoUploading, setPhotoUploading] = useState(false);
+  const athletePhotos: string[] = form.athlete_photos || [];
+
+  function addAthletePhoto() {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = "image/*";
+    input.multiple = true;
+    input.onchange = async (ev) => {
+      const files = Array.from((ev.target as HTMLInputElement).files || []);
+      if (files.length === 0) return;
+      setPhotoUploading(true);
+      const supabase = createBrowserSupabase();
+      const urls: string[] = [];
+      for (const file of files) {
+        const safe = file.name.replace(/[^a-zA-Z0-9._-]/g, "-");
+        const path = `run-of-show/athletes/${Date.now()}-${safe}`;
+        const { data: up, error } = await supabase.storage
+          .from("campaign-media")
+          .upload(path, file, { upsert: true });
+        if (!error && up) {
+          const {
+            data: { publicUrl },
+          } = supabase.storage.from("campaign-media").getPublicUrl(up.path);
+          urls.push(publicUrl);
+        }
+      }
+      setForm((prev) => ({
+        ...prev,
+        athlete_photos: [...(prev.athlete_photos || []), ...urls],
+      }));
+      setPhotoUploading(false);
+    };
+    input.click();
+  }
+
+  function removeAthletePhoto(index: number) {
+    setForm((prev) => ({
+      ...prev,
+      athlete_photos: (prev.athlete_photos || []).filter((_, i) => i !== index),
+    }));
+  }
+
   function updateForm(updates: Partial<RosShoot>) {
     setForm((prev) => ({ ...prev, ...updates }));
   }
@@ -340,6 +383,42 @@ function ShootModal({
                   placeholder="e.g. John Smith"
                   className="w-full px-4 py-3 bg-black border border-gray-700 rounded-lg text-white focus:border-[#D73F09] outline-none"
                 />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-gray-500 mb-2">
+                  Athlete Photos
+                </label>
+                <p className="text-xs text-gray-500 mb-3">
+                  Shown big at the top of the page so crew can spot the talent. For two people, write the names as &quot;Name / Name&quot; and add the photos in the same order.
+                </p>
+                <div className="flex flex-wrap gap-3">
+                  {athletePhotos.map((url, i) => (
+                    <div key={url + i} className="relative w-24">
+                      <img
+                        src={url}
+                        alt=""
+                        className="w-24 h-[120px] object-cover object-top rounded-lg border border-gray-700"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => removeAthletePhoto(i)}
+                        className="absolute top-1 right-1 w-6 h-6 rounded-full bg-black/80 text-white text-xs"
+                        aria-label="Remove photo"
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={addAthletePhoto}
+                    disabled={photoUploading}
+                    className="w-24 h-[120px] rounded-lg border border-dashed border-gray-600 text-gray-400 text-xs hover:border-[#D73F09] hover:text-white"
+                  >
+                    {photoUploading ? "Uploading…" : "+ Add photo"}
+                  </button>
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-4">
@@ -905,6 +984,7 @@ export default function RunOfShowEditor() {
       event_start_time: data.event_start_time || "",
       arrival_time: data.arrival_time || "",
       athlete: data.athlete || null,
+      athlete_photos: data.athlete_photos || [],
       videographer: data.videographer || "TBD",
       videographer_phone: data.videographer_phone || null,
       videographer_2: data.videographer_2 || null,

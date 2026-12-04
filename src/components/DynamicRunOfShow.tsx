@@ -198,6 +198,11 @@ export function DynamicRunOfShowDetail({
   const mapQuery = encodeURIComponent([venue, street].filter(Boolean).join(", "));
 
   const uploadUrl = shoot.frameio_upload_url || shoot.content_folder_url;
+  const athletePhotos: string[] = (shoot.athlete_photos || []).filter(Boolean);
+  const athleteNames = (shoot.athlete || "")
+    .split("/")
+    .map((n) => n.trim())
+    .filter(Boolean);
 
   // Desktop-app upload cards. run_of_shows.upload_method picks one. The
   // LucidLink card waits for its upload label; the Frame.io card falls back to
@@ -269,6 +274,29 @@ export function DynamicRunOfShowDetail({
           />
         </div>
 
+        {/* Who to look for: big headshots so crew can spot the talent on site */}
+        {athletePhotos.length > 0 && (
+          <div className="bg-white border border-gray-200 rounded-xl p-4 sm:p-5 mb-4">
+            <div className="text-xs font-bold uppercase tracking-[1.5px] text-[#D73F09] mb-3">
+              Who to look for
+            </div>
+            <div className={`grid gap-3 ${athletePhotos.length > 1 ? "grid-cols-2" : "grid-cols-1"}`}>
+              {athletePhotos.map((url, i) => (
+                <figure key={url + i} className="m-0">
+                  <img
+                    src={url}
+                    alt={athleteNames[i] || shoot.athlete || "Talent"}
+                    className="w-full aspect-[4/5] object-cover object-top rounded-lg bg-gray-100"
+                  />
+                  <figcaption className="mt-2 text-lg sm:text-xl font-black text-gray-900 text-center">
+                    {athleteNames[i] || (athletePhotos.length === 1 ? shoot.athlete : "")}
+                  </figcaption>
+                </figure>
+              ))}
+            </div>
+          </div>
+        )}
+
         {/* Starting Location */}
         {address && (
           <div className="bg-white border border-gray-200 rounded-xl p-5 mb-4">
@@ -339,7 +367,7 @@ export function DynamicRunOfShowDetail({
         <div className="h-6" />
 
         {/* Athlete */}
-        {shoot.athlete && (
+        {shoot.athlete && athletePhotos.length === 0 && (
           <div className="bg-white border border-gray-200 rounded-xl p-5 mb-10">
             <div className="text-xs font-bold uppercase tracking-[1.5px] text-gray-400 mb-3">
               Athlete
