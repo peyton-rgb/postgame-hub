@@ -515,6 +515,8 @@ export interface RosShoot {
   event_start_time: string;
   arrival_time: string;
   athlete: string | null;
+  /** Headshot URLs, in the same order as the names in `athlete` (split on "/"). */
+  athlete_photos?: string[] | null;
   videographer: string;
   videographer_phone: string | null;
   videographer_2: string | null;
