@@ -36,7 +36,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DeliverPost, DeliverView } from '@/lib/deliver-package';
-import { checkPlatformLink, type Platform } from '@/lib/post-link';
+import { checkAdCode, checkPlatformLink, type CodePlatform, type Platform } from '@/lib/post-link';
 
 // --- walkthrough.json (public/posting/walkthroughs/<key>/) -----------------
 
@@ -48,7 +48,25 @@ type Walkthrough = {
   phases: { title: string; from_step: number; to_step: number }[];
   steps: WalkStep[];
   quick_steps?: Record<string, string[]>;
+  /** A screen recording of the whole walkthrough. When set, "Walk me through it" plays it. */
+  video?: string;
+  poster?: string;
 };
+
+// How-to videos for the ad code boxes. Generic: they name no campaign.
+const HOWTO: Record<CodePlatform, { src: string; poster: string; label: string }> = {
+  instagram: {
+    src: '/posting/howto/instagram-ad-code.mp4',
+    poster: '/posting/howto/instagram-ad-code.jpg',
+    label: 'How to get your ad code',
+  },
+  tiktok: {
+    src: '/posting/howto/tiktok-spark-code.mp4',
+    poster: '/posting/howto/tiktok-spark-code.jpg',
+    label: 'How to get your Spark code',
+  },
+};
+const VIDEO_FILE = /^[a-z0-9-]{1,80}\.(mp4|jpg)$/;
 
 const WALKTHROUGH_KEY = /^[a-z0-9-]{1,80}$/;
 // The walkthrough was shot on the Cane's campaign; its copy names this handle.
@@ -79,9 +97,9 @@ function fallbackQuickSteps(platform: string, who: string): string[] {
   if (platform === 'tiktok') {
     return [
       'Tap <b>+</b> → <b>Upload</b> → pick the video → <b>Next</b>.',
-      'Tap <b>Select cover</b> → <b>Upload cover</b> → pick the cover photo.',
+      'Tap <b>Edit cover</b> → <b>Upload</b> → pick the cover photo → <b>Save</b>.',
       `Paste your caption. Type <b>@${who}</b> in it so the tag links.`,
-      '<b>More options</b> → <b>Branded content</b> → switch on <b>Paid partnership</b> → add the brand.',
+      '<b>More</b> → <b>Content disclosure and ads</b> → switch on <b>Disclose commercial content</b> → check <b>Branded content</b>.',
       'Tap <b>Post</b>.',
     ];
   }
@@ -328,6 +346,52 @@ function extraLabels(step: WalkStep): string[] {
 }
 
 /**
+ * A screen-recorded how-to. Starts playing when it opens (the recordings have
+ * no sound), with the normal controls so an athlete can pause or scrub back.
+ */
+function HowToVideo({ src, poster, title }: { src: string; poster?: string; title: string }) {
+  const ref = useRef<HTMLVideoElement>(null);
+  useEffect(() => {
+    ref.current?.play().catch(() => {
+      /* autoplay refused: the controls are there */
+    });
+  }, []);
+  return (
+    <video
+      ref={ref}
+      className="howto"
+      src={src}
+      poster={poster}
+      controls
+      playsInline
+      muted
+      preload="metadata"
+      aria-label={title}
+    />
+  );
+}
+
+/** "Watch how" toggle for an ad code box. */
+function HowToToggle({ platform }: { platform: CodePlatform }) {
+  const [open, setOpen] = useState(false);
+  const h = HOWTO[platform];
+  return (
+    <>
+      <button type="button" className="howto-card" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+        <span className="howto-tplay" aria-hidden="true">
+          <svg width="14" height="16" viewBox="0 0 10 12"><path d="M1.5 1l7.5 5-7.5 5z" fill="currentColor" /></svg>
+        </span>
+        <span className="howto-t">
+          <span className="howto-h">{h.label}</span>
+          <span className="howto-s">{open ? 'Hide video' : 'Watch now'}</span>
+        </span>
+      </button>
+      {open && <HowToVideo src={h.src} poster={h.poster} title={h.label} />}
+    </>
+  );
+}
+
+/**
  * The walkthrough, one screenshot at a time.
  *
  * A scroll-snap strip (so a swipe works natively) driven by Back / Next.
@@ -496,9 +560,9 @@ function ticketDate(p: DeliverPost): string {
 /** The four places this post goes, and whether each is already in. */
 function ticketPlatforms(p: DeliverPost): { name: string; done: boolean }[] {
   return [
-    { name: isFeed(p) ? 'IG Feed' : 'IG Reel', done: !!p.links.instagram },
+    { name: isFeed(p) ? 'IG Feed' : 'IG Reel', done: !!p.links.instagram && !!p.codes?.instagram },
     { name: 'Story Repost', done: !!p.storyScreenshot },
-    { name: 'TikTok', done: !!p.links.tiktok },
+    { name: 'TikTok', done: !!p.links.tiktok && !!p.codes?.tiktok },
     { name: 'X', done: !!p.links.x },
   ];
 }
@@ -751,6 +815,133 @@ function LinkField({
   );
 }
 
+// ---- one platform's ad code (steps 2 and 4, after the link) -----------------
+
+/**
+ * The Instagram ad code / TikTok Spark code box. Shown once that platform's
+ * link is saved. Same shape as LinkField: Paste, one orange button, posts to
+ * /api/deliver/[token]/code and hands the server's fresh view back up. Once a
+ * code is in, it just says so.
+ */
+function CodeField({
+  token,
+  postId,
+  platform,
+  label,
+  helper,
+  saved,
+  onSaved,
+}: {
+  token: string;
+  postId: string;
+  platform: CodePlatform;
+  label: string;
+  helper: React.ReactNode;
+  saved: string | undefined;
+  onSaved: (view: DeliverView) => void;
+}) {
+  const id = `code-${platform}`;
+  const [draft, setDraft] = useState('');
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [pasted, setPasted] = useState(false);
+  const check = checkAdCode(platform, draft);
+  useEffect(() => {
+    if (!pasted) return;
+    const t = setTimeout(() => setPasted(false), 1400);
+    return () => clearTimeout(t);
+  }, [pasted]);
+
+  if (saved) {
+    return (
+      <p className="note" style={{ marginTop: 14 }}>
+        We have your {platform === 'tiktok' ? 'Spark code' : 'ad code'} ✓
+      </p>
+    );
+  }
+
+  async function paste() {
+    try {
+      const t = await navigator.clipboard?.readText?.();
+      if (t) {
+        setDraft(t.trim());
+        setError(null);
+        setPasted(true);
+        return;
+      }
+    } catch {
+      /* permission denied: let them paste by hand */
+    }
+    document.getElementById(id)?.focus();
+  }
+
+  async function send() {
+    if (!check.ok) {
+      setError(check.error);
+      return;
+    }
+    setSending(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/deliver/${encodeURIComponent(token)}/code`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ postId, platform, code: check.code }),
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok) {
+        setError(body?.error ?? 'Something went wrong. Please try again.');
+        return;
+      }
+      if (body?.posts) onSaved(body as DeliverView);
+    } catch {
+      setError('Could not reach us. Check your connection and try again.');
+    } finally {
+      setSending(false);
+    }
+  }
+
+  return (
+    <div className="codefield">
+      <label className="flabel" htmlFor={id}>
+        {label}
+      </label>
+      <div className="linkfield">
+        <input
+          type="text"
+          id={id}
+          autoComplete="off"
+          autoCapitalize="off"
+          autoCorrect="off"
+          spellCheck={false}
+          placeholder={platform === 'tiktok' ? '#…' : 'Your ad code'}
+          value={draft}
+          onChange={(e) => {
+            setDraft(e.target.value);
+            setError(null);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && check.ok && !sending) send();
+          }}
+        />
+        <button type="button" className="btn ghost small" onClick={paste}>
+          {pasted ? 'Pasted' : 'Paste'}
+        </button>
+      </div>
+      <p className="note">{helper}</p>
+      <HowToToggle platform={platform} />
+      {error && (
+        <p className="err" role="alert">
+          {error}
+        </p>
+      )}
+      <button type="button" className="btn primary" disabled={!check.ok || sending} onClick={send}>
+        {sending ? 'Saving…' : `Save ${platform === 'tiktok' ? 'Spark code' : 'ad code'} · Next`}
+      </button>
+    </div>
+  );
+}
+
 // ---- the Story screenshot (step 4) -----------------------------------------
 
 /**
@@ -912,14 +1103,14 @@ function tiktokTaps(feed: boolean, who: string, photoCount: number): string[] {
         'Tap <b>+</b> → <b>Upload</b> → <b>Photos</b>.',
         `Pick all ${photoCount || 'your'} photos <b>in the order shown above</b> → <b>Next</b>.`,
         `Paste your caption. Type <b>@${who}</b> in it so the tag links.`,
-        '<b>More options</b> → <b>Content disclosure</b> → switch on <b>Brand content</b>.',
+        '<b>More</b> → <b>Content disclosure and ads</b> → switch on <b>Disclose commercial content</b> → check <b>Branded content</b>.',
         'Tap <b>Post</b>.',
       ]
     : [
         'Tap <b>+</b> → <b>Upload</b> → pick the video → <b>Next</b>.',
-        'Tap <b>Select cover</b> → <b>Upload cover</b> → pick the cover photo.',
+        'Tap <b>Edit cover</b> → <b>Upload</b> → pick the cover photo → <b>Save</b>.',
         `Paste your caption. Type <b>@${who}</b> in it so the tag links.`,
-        '<b>More options</b> → <b>Content disclosure</b> → switch on <b>Brand content</b>.',
+        '<b>More</b> → <b>Content disclosure and ads</b> → switch on <b>Disclose commercial content</b> → check <b>Branded content</b>.',
         'Tap <b>Post</b>.',
       ];
 }
@@ -928,6 +1119,32 @@ function xTaps(feed: boolean): string[] {
   return feed
     ? ['Tap <b>+</b> → attach photos <b>1–4</b>, in order.', 'Paste your caption.', 'Tap <b>Post</b>.']
     : ['Tap <b>+</b> → attach the video.', 'Paste your caption.', 'Tap <b>Post</b>.'];
+}
+
+// Posting walkthrough videos for TikTok and X (video posts). Generic: no campaign names on screen.
+const POST_WALK: Record<'tiktok' | 'x', { src: string; poster: string; title: string }> = {
+  tiktok: { src: '/posting/howto/tiktok-post.mp4', poster: '/posting/howto/tiktok-post.jpg', title: 'How to post your TikTok, every tap' },
+  x: { src: '/posting/howto/x-post.mp4', poster: '/posting/howto/x-post.jpg', title: 'How to post on X, every tap' },
+};
+
+function PostWalk({ platform }: { platform: 'tiktok' | 'x' }) {
+  const [open, setOpen] = useState(false);
+  const w = POST_WALK[platform];
+  return (
+    <>
+      <button type="button" className="tk-walk" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+        <span className="tk-play" aria-hidden="true">
+          <svg width="12" height="14" viewBox="0 0 10 12"><path d="M1.5 1l7.5 5-7.5 5z" fill="currentColor" /></svg>
+        </span>
+        <span className="tk-walk-t">
+          <span className="tk-walk-h">{open ? 'Hide the walkthrough' : 'Walk me through it'}</span>
+          <span className="tk-walk-s">Stuck on a step? See every tap on screen.</span>
+        </span>
+        <span className="tk-walk-c">{CHEVRON}</span>
+      </button>
+      {open && <HowToVideo src={w.src} poster={w.poster} title={w.title} />}
+    </>
+  );
 }
 
 function Taps({ items }: { items: string[] }) {
@@ -1001,24 +1218,30 @@ function PostScreen({
   const igKey = feed ? 'instagram_feed' : 'instagram_reel';
   const igTaps = (walk?.quick_steps?.[igKey] ?? fallbackQuickSteps(igKey, who)).map(personalise);
   const shots = walk && walk.platform === igKey ? walk : null;
+  const walkVideo = shots?.video && VIDEO_FILE.test(shots.video) ? `${walkBase}/${shots.video}` : null;
+  const walkPoster = shots?.poster && VIDEO_FILE.test(shots.poster) ? `${walkBase}/${shots.poster}` : undefined;
 
   // ---- step state: five screens, one at a time ----
   // 0 Grab your post (save + caption: this browser's ticks), then one screen
   // per place, done when the SERVER has the link or screenshot.
   const links = post.links ?? {};
+  const codes = post.codes ?? {};
   const story = post.storyScreenshot?.url;
-  const fourIn = !!links.instagram && !!story && !!links.tiktok && !!links.x;
+  // Instagram and TikTok are done only once the link AND its ad code are in.
+  const igDone = !!links.instagram && !!codes.instagram;
+  const ttDone = !!links.tiktok && !!codes.tiktok;
+  const fourIn = igDone && !!story && ttDone && !!links.x;
   const posted = post.status === 'posted' || fourIn;
   const igName = feed ? 'IG Feed' : 'IG Reel';
   const NAMES = ['Grab your post', igName, 'Story Repost', 'TikTok', 'X'];
   const SUBS = [
     feed ? 'Photos + caption' : 'Video + cover + caption',
-    'Post + paste link',
+    'Post + paste link + ad code',
     'Share + screenshot',
-    'Post + paste link',
+    'Post + paste link + Spark code',
     'Post + paste link',
   ];
-  const sDone = [(ticks[0] && ticks[1]) || posted, !!links.instagram, !!story, !!links.tiktok, !!links.x];
+  const sDone = [(ticks[0] && ticks[1]) || posted, igDone, !!story, ttDone, !!links.x];
   const sLocked = [false, undated, undated, undated, undated];
   const current = sDone.findIndex((d, i) => !d && !sLocked[i]);
   const STEPS = NAMES.length;
@@ -1042,7 +1265,10 @@ function PostScreen({
     onServerView(next);
     const p = next.posts.find((x) => x.postId === post.postId);
     const l = p?.links ?? {};
-    const doneNow = [sDone[0], !!l.instagram, !!p?.storyScreenshot, !!l.tiktok, !!l.x];
+    const c = p?.codes ?? {};
+    const doneNow = [sDone[0], !!l.instagram && !!c.instagram, !!p?.storyScreenshot, !!l.tiktok && !!c.tiktok, !!l.x];
+    // A step whose link just went in still waits for its code: stay on it.
+    if (doneNow[i] === false && (i === 1 || i === 3)) return;
     doneNow[i] = true;
     goAfter(i, doneNow);
   };
@@ -1211,7 +1437,7 @@ function PostScreen({
           <section className="tk-card tk-finished" role="status">
             <div className="tk-chead">
               <h2>All {STEPS} are up</h2>
-              <p>Thanks, {firstName}. We got your Instagram, TikTok and X links and your Story screenshot. {nextLine}</p>
+              <p>Thanks, {firstName}. We got your Instagram, TikTok and X links, your ad codes and your Story screenshot. {nextLine}</p>
             </div>
             <div className="tk-cpad">
               <button type="button" className="tk-go" onClick={onBack}>
@@ -1405,7 +1631,10 @@ function PostScreen({
               </div>
             )}
             {shots && walkButton}
-            {shots && showShots && (
+            {shots && showShots && walkVideo && (
+              <HowToVideo src={walkVideo} poster={walkPoster} title="How to post your Reel, every tap" />
+            )}
+            {shots && showShots && !walkVideo && (
               <ShotViewer
                 walk={shots}
                 base={walkBase}
@@ -1424,14 +1653,30 @@ function PostScreen({
               placeholder={feed ? 'instagram.com/p/…' : 'instagram.com/reel/…'}
               helper={
                 <>
-                  On your {feed ? 'post' : 'Reel'}: tap <b>···</b> → <b>Copy link</b>.
+                  On your {feed ? 'post' : 'Reel'}: tap <b>Share</b> → <b>Copy link</b>.
                 </>
               }
-              buttonLabel="Save link · Next"
+              buttonLabel="Save link"
               saved={links.instagram}
               onSaved={serverSaved(1)}
             />
             {links.instagram && (
+              <CodeField
+                token={token}
+                postId={post.postId}
+                platform="instagram"
+                label="Paste your ad code"
+                helper={
+                  <>
+                    On your {feed ? 'post' : 'Reel'}: tap <b>···</b> → <b>Content &amp; ad labels</b> → switch on{' '}
+                    <b>Get partnership ad code</b> → <b>Copy</b>.
+                  </>
+                }
+                saved={codes.instagram}
+                onSaved={serverSaved(1)}
+              />
+            )}
+            {igDone && (
               <button type="button" className="tk-go" onClick={() => goAfter(1, sDone)}>
                 Next
               </button>
@@ -1475,8 +1720,9 @@ function PostScreen({
           <div className="tk-cpad">
             <Taps items={tiktokTaps(feed, who, photos.length)} />
             <div className="tk-callout">
-              <b>Don&apos;t skip 04.</b> TikTok requires the brand content label on paid posts.
+              <b>Don&apos;t skip 04.</b> TikTok requires the branded content label on paid posts.
             </div>
+            {!feed && <PostWalk key={post.postId} platform="tiktok" />}
           </div>
           <div className="tk-tear">
             <LinkField
@@ -1487,14 +1733,30 @@ function PostScreen({
               placeholder="tiktok.com/t/…"
               helper={
                 <>
-                  On your TikTok: tap <b>Share</b> → <b>Copy link</b>.
+                  On your TikTok: tap <b>···</b> → <b>Copy link</b>.
                 </>
               }
-              buttonLabel="Save link · Next"
+              buttonLabel="Save link"
               saved={links.tiktok}
               onSaved={serverSaved(3)}
             />
             {links.tiktok && (
+              <CodeField
+                token={token}
+                postId={post.postId}
+                platform="tiktok"
+                label="Paste your Spark code"
+                helper={
+                  <>
+                    On your TikTok: tap <b>···</b> → <b>Ad settings</b> → switch on <b>Ad authorization</b> →{' '}
+                    <b>Authorize</b> → <b>Save</b> → <b>Manage</b> → <b>Copy code</b>.
+                  </>
+                }
+                saved={codes.tiktok}
+                onSaved={serverSaved(3)}
+              />
+            )}
+            {ttDone && (
               <button type="button" className="tk-go" onClick={() => goAfter(3, sDone)}>
                 Next
               </button>
@@ -1512,6 +1774,7 @@ function PostScreen({
           </div>
           <div className="tk-cpad">
             <Taps items={xTaps(feed)} />
+            {!feed && <PostWalk key={post.postId} platform="x" />}
             {feed && xPhotos.length > 0 && (
               <>
                 <div className="xrow">

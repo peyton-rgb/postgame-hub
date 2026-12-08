@@ -27,7 +27,7 @@
 import { google } from 'googleapis';
 import { getGoogleAuth } from '@/lib/google-auth';
 import { createLiveServiceSupabase } from '@/lib/supabase-server';
-import type { Platform } from '@/lib/post-link';
+import type { CodePlatform, Platform } from '@/lib/post-link';
 
 type SheetTarget = {
   spreadsheetId: string;
@@ -36,6 +36,8 @@ type SheetTarget = {
   handleHeader: string;
   /** deliverable_key → platform → column header. Platforms left out are not mirrored. */
   columns: Record<string, Partial<Record<Platform, string>>>;
+  /** deliverable_key → platform → column header for the athlete's ad code (migration 101). */
+  codeColumns?: Record<string, Partial<Record<CodePlatform, string>>>;
   /** deliverable_key → column header for the Story screenshot's Drive link. */
   storyColumns?: Record<string, string>;
   /**
@@ -60,6 +62,11 @@ const SHEET_SYNC: Record<string, SheetTarget> = {
     columns: {
       reel: { instagram: 'IG Reel', tiktok: 'TikTok #1', x: 'X/Twitter #1' },
       feed: { instagram: 'IG Feed', tiktok: 'TikTok #2', x: 'X/Twitter #2' },
+    },
+    // Each code sits in its own column right after its link's column.
+    codeColumns: {
+      reel: { instagram: 'IG Reel Ad Code', tiktok: 'TikTok #1 Spark Code' },
+      feed: { instagram: 'IG Feed Ad Code', tiktok: 'TikTok #2 Spark Code' },
     },
     storyColumns: { reel: 'IG Story #1', feed: 'IG Story #2' },
     storyDrive: {
@@ -186,6 +193,32 @@ export async function mirrorLinkToSheet(
     return await writeCell(target, pkg.ig_handle, header, url);
   } catch (err) {
     console.error('sheet-sync: failed', err);
+    return { status: 'skipped', reason: 'error' };
+  }
+}
+
+/**
+ * Write one saved ad code into its campaign's sheet, in the code column next
+ * to that platform's link. Same rules as links: never overwrites, never throws.
+ */
+export async function mirrorCodeToSheet(
+  packageId: string,
+  platform: CodePlatform,
+  code: string
+): Promise<SheetSyncResult> {
+  try {
+    const pkg = await loadPackage(packageId);
+    if (!pkg) return { status: 'skipped', reason: 'package not found' };
+
+    const target = pkg.posting_campaign_id ? SHEET_SYNC[pkg.posting_campaign_id] : undefined;
+    if (!target?.codeColumns) return { status: 'skipped', reason: 'campaign has no code columns' };
+
+    const header = target.codeColumns[pkg.deliverable_key ?? '']?.[platform];
+    if (!header) return { status: 'skipped', reason: `no code column for ${pkg.deliverable_key}/${platform}` };
+
+    return await writeCell(target, pkg.ig_handle, header, code);
+  } catch (err) {
+    console.error('sheet-sync: code failed', err);
     return { status: 'skipped', reason: 'error' };
   }
 }

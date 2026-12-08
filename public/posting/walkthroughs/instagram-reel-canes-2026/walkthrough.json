@@ -1,6 +1,8 @@
 {
   "platform": "instagram_reel",
   "source": "approved King Miller posting page, 18 Sep 2026",
+  "video": "walkthrough.mp4",
+  "poster": "walkthrough.jpg",
   "phases": [
     {
       "title": "Start the reel",
@@ -298,8 +300,8 @@
     "instagram_reel": [
       "Tap <b>+</b> → <b>Reel</b> → pick the Cane's video → <b>Next</b>.",
       "Tap <b>Edit cover</b> → <b>Add from camera roll</b> → pick the cover photo.",
-      "Tap <b>Tag people</b> → add <b>raisingcanes</b>. Paste your caption.",
-      "<b>More options</b> → <b>Partnership label &amp; ads</b> → switch on → add <b>raisingcanes</b>. It'll say <i>Pending</i> — that's fine.",
+      "Paste your caption. Tap <b>Tag people</b> → add <b>raisingcanes</b>.",
+      "<b>More options</b> → <b>Content &amp; ad labels</b> → <b>Add paid partnership label</b> → add <b>raisingcanes</b>. It'll say <i>Pending</i> — that's fine.",
       "Tap <b>Share</b>."
     ],
     "tiktok": [
