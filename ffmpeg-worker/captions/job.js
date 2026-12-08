@@ -204,6 +204,13 @@ async function renderFinal(srcPath, assPath, outPath, log) {
   }
 }
 
+/** A few odd lines shouldn't cost Jake the whole video: save it and flag them.
+ *  Only block the save when more than a quarter of the lines fail (or every line
+ *  of a 1-line video) — that means something is badly wrong. */
+function isBlocking(check) {
+  return check.problems.length > Math.max(0, Math.floor(check.total * 0.25));
+}
+
 /** Up to 3 lines (first, middle, last) for the final spot check. */
 function sampleLines(lines) {
   if (lines.length <= 3) return lines;
@@ -247,7 +254,8 @@ async function captionJob(srcPath, workDir, { apiKey, log = () => {} } = {}) {
     const settings = await clock("render", () => renderFinal(srcPath, assPath, outPath, log));
     const check = await clock("check", () => checkLines(srcPath, outPath, lines, source.duration));
     check.final = { settings, width: source.width, height: source.height, timings };
-    return { outPath: check.problems.length ? null : outPath, lines, check, timings, source };
+    check.blocking = isBlocking(check);
+    return { outPath: check.blocking ? null : outPath, lines, check, timings, source };
   }
 
   // Big video: small copy + captioned preview in one pass, then check every line.
@@ -255,16 +263,20 @@ async function captionJob(srcPath, workDir, { apiKey, log = () => {} } = {}) {
     const { proxy, preview } = await makeProxyAndPreview(srcPath, assPath, workDir);
     return checkLines(proxy, preview, lines, source.duration);
   });
-  if (check.problems.length) return { outPath: null, lines, check, timings, source };
+  check.blocking = isBlocking(check);
+  if (check.blocking) return { outPath: null, lines, check, timings, source };
 
   // One full-quality pass on the original.
   const settings = await clock("full-quality render", () => renderFinal(srcPath, assPath, outPath, log));
 
   // Spot check that the captions landed in the same place on the final file.
   const spot = await clock("final spot check", () => checkLines(srcPath, outPath, sampleLines(lines), source.duration));
-  if (spot.problems.length) {
-    check.problems.push(...spot.problems.map((p) => ({ ...p, problem: `${p.problem} (final file)` })));
+  const known = new Set(check.problems.map((p) => p.line));
+  const fresh = spot.problems.filter((p) => !known.has(p.line));
+  if (fresh.length) {
+    check.problems.push(...fresh.map((p) => ({ ...p, problem: `${p.problem} (final file)` })));
     check.passed = check.total - check.problems.length;
+    check.blocking = isBlocking(check);
   }
   check.final = { settings, spotChecked: spot.total, width: source.width, height: source.height, timings };
   return { outPath, lines, check, timings, source };
@@ -287,4 +299,4 @@ async function captionVideo(srcPath, words, workDir) {
   return { outPath, lines, check };
 }
 
-module.exports = { captionJob, transcribe, captionVideo, checkLines, restorePunctuation, insideSafeZone, probe, makeProxyAndPreview };
+module.exports = { isBlocking, captionJob, transcribe, captionVideo, checkLines, restorePunctuation, insideSafeZone, probe, makeProxyAndPreview };

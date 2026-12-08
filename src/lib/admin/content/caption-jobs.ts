@@ -19,10 +19,12 @@ export type CaptionJob = {
   error: string | null;
   created_by_email: string | null;
   created_at: string;
+  /** The worker's line checks. On a "done" job, problems = lines saved but flagged. */
+  checks: { problems?: { line: string; problem: string }[] } | null;
 };
 
 export const CAPTION_JOB_COLUMNS =
-  "id, source_name, status, result_link, result_name, error, created_by_email, created_at";
+  "id, source_name, status, result_link, result_name, error, created_by_email, created_at, checks";
 
 export type DriveLink = { kind: "file" | "folder"; id: string };
 

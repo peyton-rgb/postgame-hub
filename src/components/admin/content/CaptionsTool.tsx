@@ -86,7 +86,13 @@ export function CaptionsTool({ initialJobs }: { initialJobs: CaptionJob[] }) {
               {j.status === "pending" && <span className="text-stone-500">Adding captions…</span>}
               {j.status === "done" && (
                 <>
-                  <span className="font-semibold text-status-ok">Done</span>
+                  {flagged(j).length ? (
+                    <span className="font-semibold text-status-warn">
+                      Done — check {flagged(j).length} line{flagged(j).length === 1 ? "" : "s"}
+                    </span>
+                  ) : (
+                    <span className="font-semibold text-status-ok">Done</span>
+                  )}
                   {j.result_link && (
                     <a href={j.result_link} target="_blank" rel="noreferrer" className="font-semibold text-[#D73F09] hover:underline">
                       Open in Drive
@@ -96,6 +102,12 @@ export function CaptionsTool({ initialJobs }: { initialJobs: CaptionJob[] }) {
               )}
               {j.status === "failed" && <span className="font-semibold text-status-bad">Needs a look</span>}
             </div>
+            {j.status === "done" && flagged(j).length > 0 && (
+              <p className="mt-1.5 text-[13px] text-stone-600">
+                Watch {flagged(j).length === 1 ? "this line" : "these lines"} before posting:{" "}
+                {flagged(j).map((p) => `"${p.line}"`).join(", ")}
+              </p>
+            )}
             {j.status === "failed" && j.error && (
               <p className="mt-1.5 text-[13px] text-stone-600" title={j.error}>{friendlyCaptionError(j.error)}</p>
             )}
@@ -104,4 +116,10 @@ export function CaptionsTool({ initialJobs }: { initialJobs: CaptionJob[] }) {
       </ul>
     </div>
   );
+}
+
+/** Lines the worker saved but couldn't confirm on screen. */
+function flagged(j: CaptionJob): { line: string; problem: string }[] {
+  const problems = j.checks?.problems;
+  return Array.isArray(problems) ? problems : [];
 }
