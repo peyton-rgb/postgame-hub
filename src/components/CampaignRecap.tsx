@@ -1494,7 +1494,7 @@ export function CampaignRecap({
           place of the logo / title / tag header. Every other recap
           keeps the header below unchanged. */}
       {settings.header_video_url ? (
-        <div className="relative overflow-hidden bg-black px-6 md:px-12 py-6 md:py-8">
+        <div className="relative overflow-hidden bg-black px-6 md:px-0 py-6 md:py-8">
           {/* Fill: a blurred, muted copy of the same video covers the whole
               band behind the main player, so the sides aren't empty. */}
           <video
@@ -1507,10 +1507,25 @@ export function CampaignRecap({
             tabIndex={-1}
             className="absolute inset-0 w-full h-full object-cover scale-110 blur-2xl brightness-[0.85] pointer-events-none"
           />
-          {/* Main player: full width on phones, half the page width (centred) from md up. */}
-          <div className="relative w-full md:w-1/2 mx-auto overflow-hidden">
-            <LoopingHeroVideo src={settings.header_video_url} className="aspect-video object-cover" />
-          </div>
+          {/* Main player: full width on phones, half the page width (centred) from md up,
+              with the brand logo centred in the blurred space on each side (md and up only). */}
+          {(() => {
+            const headerLogo = settings.brand_logo_url || campaign.client_logo_url;
+            const sideLogo = headerLogo ? (
+              <div className="hidden md:flex flex-1 items-center justify-center">
+                <img src={headerLogo} alt={campaign.client_name} className="h-20 lg:h-32 w-auto object-contain" />
+              </div>
+            ) : null;
+            return (
+              <div className="relative flex items-center justify-center">
+                {sideLogo}
+                <div className="relative w-full md:w-1/2 overflow-hidden">
+                  <LoopingHeroVideo src={settings.header_video_url} className="aspect-video object-cover" />
+                </div>
+                {sideLogo}
+              </div>
+            );
+          })()}
         </div>
       ) : (
       <div className="relative px-6 md:px-12 pt-10 md:pt-14 pb-10 md:pb-14 bg-gradient-to-b from-white/[0.08] to-transparent">
