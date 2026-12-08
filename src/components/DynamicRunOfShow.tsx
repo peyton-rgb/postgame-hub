@@ -4,6 +4,7 @@ import type React from "react";
 
 import Image from "next/image";
 import type { RunOfShow, RosShoot, RosShotSection, RosTimelineItem, RosContact } from "@/lib/types";
+import { WhereFilesGoCard } from "@/components/run-of-show/WhereFilesGoCard";
 import { UploadBox, parseCrew } from "@/components/run-of-show/UploadBox";
 import { FrameioUploadCard, LucidLinkUploadCard } from "@/components/run-of-show/DesktopUploadCard";
 
@@ -516,6 +517,16 @@ export function DynamicRunOfShowDetail({
               </div>
             </div>
           </div>
+        )}
+
+        {/* Where Files Go — Drive (deliverables) and Frame.io (raw), with logos.
+            Shown only on shoots that have both folder links. */}
+        {shoot.content_folder_url && shoot.frameio_upload_url && (
+          <WhereFilesGoCard
+            driveUrl={shoot.content_folder_url}
+            frameioUrl={shoot.frameio_upload_url}
+            city={shoot.city || ""}
+          />
         )}
 
         {/* Timeline */}
