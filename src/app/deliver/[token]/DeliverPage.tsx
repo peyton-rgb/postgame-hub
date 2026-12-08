@@ -58,12 +58,12 @@ const HOWTO: Record<CodePlatform, { src: string; poster: string; label: string }
   instagram: {
     src: '/posting/howto/instagram-ad-code.mp4',
     poster: '/posting/howto/instagram-ad-code.jpg',
-    label: 'Watch how to get your ad code',
+    label: 'How to get your ad code',
   },
   tiktok: {
     src: '/posting/howto/tiktok-spark-code.mp4',
     poster: '/posting/howto/tiktok-spark-code.jpg',
-    label: 'Watch how to get your Spark code',
+    label: 'How to get your Spark code',
   },
 };
 const VIDEO_FILE = /^[a-z0-9-]{1,80}\.(mp4|jpg)$/;
@@ -377,11 +377,14 @@ function HowToToggle({ platform }: { platform: CodePlatform }) {
   const h = HOWTO[platform];
   return (
     <>
-      <button type="button" className="howto-btn" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
-        <span className="tk-play" aria-hidden="true">
-          <svg width="10" height="12" viewBox="0 0 10 12"><path d="M1.5 1l7.5 5-7.5 5z" fill="currentColor" /></svg>
+      <button type="button" className="howto-card" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+        <span className="howto-tplay" aria-hidden="true">
+          <svg width="14" height="16" viewBox="0 0 10 12"><path d="M1.5 1l7.5 5-7.5 5z" fill="currentColor" /></svg>
         </span>
-        {open ? 'Hide the video' : h.label}
+        <span className="howto-t">
+          <span className="howto-h">{h.label}</span>
+          <span className="howto-s">{open ? 'Hide video' : 'Watch now'}</span>
+        </span>
       </button>
       {open && <HowToVideo src={h.src} poster={h.poster} title={h.label} />}
     </>
