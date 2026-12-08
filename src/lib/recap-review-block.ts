@@ -15,7 +15,6 @@
 // ─────────────────────────────────────────────────────────────
 
 import { google } from "googleapis";
-import { getGoogleAuth } from "@/lib/google-auth";
 import { slack, RECAP_OWNER_ID } from "@/lib/slack-recap/api";
 import { pickReviewSlot, TZ, type Busy } from "@/lib/recap-review-slot";
 
@@ -82,8 +81,21 @@ export async function bookRecapReview(req: ReviewRequest, now = new Date()): Pro
   return outcome;
 }
 
+/**
+ * Calendar-only Google key (GOOGLE_CALENDAR_REFRESH_TOKEN, made by
+ * scripts/auth-google-calendar.js). Kept separate from the Hub's main
+ * Drive/Sheets key so adding calendar access can't break anything else.
+ */
+function calendarAuth() {
+  const token = process.env.GOOGLE_CALENDAR_REFRESH_TOKEN;
+  if (!token) throw new Error("the Hub has no calendar key yet (GOOGLE_CALENDAR_REFRESH_TOKEN isn't set in Vercel)");
+  const client = new google.auth.OAuth2(process.env.GOOGLE_CLIENT_ID, process.env.GOOGLE_CLIENT_SECRET);
+  client.setCredentials({ refresh_token: token });
+  return client;
+}
+
 async function book(req: ReviewRequest, now: Date): Promise<ReviewOutcome> {
-  const calendar = google.calendar({ version: "v3", auth: getGoogleAuth() });
+  const calendar = google.calendar({ version: "v3", auth: calendarAuth() });
   const timeMin = new Date(now.getTime() - 7 * 86400000).toISOString();
   const timeMax = new Date(now.getTime() + 21 * 86400000).toISOString();
 
