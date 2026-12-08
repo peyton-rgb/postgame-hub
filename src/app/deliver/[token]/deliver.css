@@ -471,3 +471,8 @@
 .dv .tk-lsub{font-size:13px;color:var(--ink2);text-align:right}
 .dv .tk-stuck{margin:20px 16px 0;text-align:center;font-size:14px;color:var(--ink2)}
 .dv .tk-finished .tk-chead h2{color:var(--green-ink)}
+
+/* screen-recorded how-tos (walkthrough + ad code boxes) */
+.dv video.howto{display:block;width:100%;max-width:340px;aspect-ratio:9/16;margin:12px auto 0;border-radius:18px;background:#000;border:1px solid var(--line, rgba(250,248,245,.12))}
+.dv .howto-btn{display:inline-flex;align-items:center;gap:10px;margin:10px 0 4px;padding:0;background:none;border:0;color:var(--orange);font:inherit;font-size:14px;font-weight:600;cursor:pointer}
+.dv .howto-btn .tk-play{width:26px;height:26px}

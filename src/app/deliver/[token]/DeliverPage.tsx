@@ -48,7 +48,25 @@ type Walkthrough = {
   phases: { title: string; from_step: number; to_step: number }[];
   steps: WalkStep[];
   quick_steps?: Record<string, string[]>;
+  /** A screen recording of the whole walkthrough. When set, "Walk me through it" plays it. */
+  video?: string;
+  poster?: string;
 };
+
+// How-to videos for the ad code boxes. Generic: they name no campaign.
+const HOWTO: Record<CodePlatform, { src: string; poster: string; label: string }> = {
+  instagram: {
+    src: '/posting/howto/instagram-ad-code.mp4',
+    poster: '/posting/howto/instagram-ad-code.jpg',
+    label: 'Watch how to get your ad code',
+  },
+  tiktok: {
+    src: '/posting/howto/tiktok-spark-code.mp4',
+    poster: '/posting/howto/tiktok-spark-code.jpg',
+    label: 'Watch how to get your Spark code',
+  },
+};
+const VIDEO_FILE = /^[a-z0-9-]{1,80}\.(mp4|jpg)$/;
 
 const WALKTHROUGH_KEY = /^[a-z0-9-]{1,80}$/;
 // The walkthrough was shot on the Cane's campaign; its copy names this handle.
@@ -325,6 +343,49 @@ function extraLabels(step: WalkStep): string[] {
       const core = label.toLowerCase().replace(/^tap\s+/, '').replace(/[.!]$/, '');
       return core && !plain.includes(core);
     });
+}
+
+/**
+ * A screen-recorded how-to. Starts playing when it opens (the recordings have
+ * no sound), with the normal controls so an athlete can pause or scrub back.
+ */
+function HowToVideo({ src, poster, title }: { src: string; poster?: string; title: string }) {
+  const ref = useRef<HTMLVideoElement>(null);
+  useEffect(() => {
+    ref.current?.play().catch(() => {
+      /* autoplay refused: the controls are there */
+    });
+  }, []);
+  return (
+    <video
+      ref={ref}
+      className="howto"
+      src={src}
+      poster={poster}
+      controls
+      playsInline
+      muted
+      preload="metadata"
+      aria-label={title}
+    />
+  );
+}
+
+/** "Watch how" toggle for an ad code box. */
+function HowToToggle({ platform }: { platform: CodePlatform }) {
+  const [open, setOpen] = useState(false);
+  const h = HOWTO[platform];
+  return (
+    <>
+      <button type="button" className="howto-btn" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+        <span className="tk-play" aria-hidden="true">
+          <svg width="10" height="12" viewBox="0 0 10 12"><path d="M1.5 1l7.5 5-7.5 5z" fill="currentColor" /></svg>
+        </span>
+        {open ? 'Hide the video' : h.label}
+      </button>
+      {open && <HowToVideo src={h.src} poster={h.poster} title={h.label} />}
+    </>
+  );
 }
 
 /**
@@ -865,6 +926,7 @@ function CodeField({
         </button>
       </div>
       <p className="note">{helper}</p>
+      <HowToToggle platform={platform} />
       {error && (
         <p className="err" role="alert">
           {error}
@@ -1127,6 +1189,8 @@ function PostScreen({
   const igKey = feed ? 'instagram_feed' : 'instagram_reel';
   const igTaps = (walk?.quick_steps?.[igKey] ?? fallbackQuickSteps(igKey, who)).map(personalise);
   const shots = walk && walk.platform === igKey ? walk : null;
+  const walkVideo = shots?.video && VIDEO_FILE.test(shots.video) ? `${walkBase}/${shots.video}` : null;
+  const walkPoster = shots?.poster && VIDEO_FILE.test(shots.poster) ? `${walkBase}/${shots.poster}` : undefined;
 
   // ---- step state: five screens, one at a time ----
   // 0 Grab your post (save + caption: this browser's ticks), then one screen
@@ -1538,7 +1602,10 @@ function PostScreen({
               </div>
             )}
             {shots && walkButton}
-            {shots && showShots && (
+            {shots && showShots && walkVideo && (
+              <HowToVideo src={walkVideo} poster={walkPoster} title="How to post your Reel, every tap" />
+            )}
+            {shots && showShots && !walkVideo && (
               <ShotViewer
                 walk={shots}
                 base={walkBase}
@@ -1557,7 +1624,7 @@ function PostScreen({
               placeholder={feed ? 'instagram.com/p/…' : 'instagram.com/reel/…'}
               helper={
                 <>
-                  On your {feed ? 'post' : 'Reel'}: tap <b>···</b> → <b>Copy link</b>.
+                  On your {feed ? 'post' : 'Reel'}: tap <b>Share</b> → <b>Copy link</b>.
                 </>
               }
               buttonLabel="Save link"
