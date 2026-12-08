@@ -1484,7 +1484,7 @@ function PostScreen({
               postId={post.postId}
               platform="tiktok"
               label="Paste your TikTok's link"
-              placeholder={feed ? 'tiktok.com/@you/photo/…' : 'tiktok.com/@you/video/…'}
+              placeholder="tiktok.com/t/…"
               helper={
                 <>
                   On your TikTok: tap <b>Share</b> → <b>Copy link</b>.

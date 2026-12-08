@@ -51,7 +51,10 @@ export function checkLiveUrl(value: unknown): LiveUrlCheck {
 // Accepted:
 //   instagram  instagram.com/reel/…, /reels/…, /p/…
 //   tiktok     tiktok.com/@user/video/…, /@user/photo/…, vm.tiktok.com/…,
-//              vt.tiktok.com/…
+//              vt.tiktok.com/…, tiktok.com/t/… (the short link TikTok's app
+//              now gives on Share → Copy link), m.tiktok.com/v/<id>.html
+// If the paste has words around the link ("Check out my video! https://…"),
+// the link is pulled out of the text first.
 //   x          x.com/<user>/status/<id>, twitter.com/<user>/status/<id>
 // www. and m. (mobile.) are accepted; tracking query strings and #fragments
 // are stripped, so what's stored is the plain post link.
@@ -62,7 +65,7 @@ export const PLATFORMS: Platform[] = ['instagram', 'tiktok', 'x'];
 
 const EXPECTED: Record<Platform, string> = {
   instagram: 'That needs to be the link to your Instagram post. It looks like instagram.com/reel/… or instagram.com/p/…',
-  tiktok: 'That needs to be the link to your TikTok. It looks like tiktok.com/@you/video/… or vm.tiktok.com/…',
+  tiktok: 'That needs to be the link to your TikTok. It looks like tiktok.com/t/…, tiktok.com/@you/video/… or vm.tiktok.com/…',
   x: 'That needs to be the link to your post on X. It looks like x.com/you/status/…',
 };
 
@@ -70,10 +73,22 @@ function hostOf(url: URL): string {
   return url.hostname.toLowerCase().replace(/\.$/, '').replace(/^(www|m|mobile)\./, '');
 }
 
+/**
+ * Share sheets often copy a sentence with the link at the end
+ * ("Check out my video! #fyp https://www.tiktok.com/t/ZTF…/"). If the paste
+ * has spaces in it, keep just the first http(s) link.
+ */
+function pullLink(value: string): string {
+  const raw = value.trim();
+  if (!/\s/.test(raw)) return raw;
+  const m = /https?:\/\/\S+/i.exec(raw);
+  return m ? m[0] : raw;
+}
+
 export function checkPlatformLink(platform: Platform, value: unknown): LiveUrlCheck {
   const fail = (): LiveUrlCheck => ({ ok: false, error: EXPECTED[platform] });
   if (typeof value !== 'string' || !value.trim()) return fail();
-  let raw = value.trim();
+  let raw = pullLink(value);
   if (raw.length > 2048) return fail();
   if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) raw = `https://${raw}`;
 
@@ -94,7 +109,11 @@ export function checkPlatformLink(platform: Platform, value: unknown): LiveUrlCh
   } else if (platform === 'tiktok') {
     if (host === 'tiktok.com') {
       const m = /^\/(@[A-Za-z0-9._-]+)\/(video|photo)\/(\d+)/.exec(path);
+      const short = /^\/t\/([A-Za-z0-9]+)/.exec(path);
+      const mobile = /^\/v\/(\d+)(\.html)?$/.exec(path);
       if (m) clean = `https://www.tiktok.com/${m[1]}/${m[2]}/${m[3]}`;
+      else if (short) clean = `https://www.tiktok.com/t/${short[1]}/`;
+      else if (mobile) clean = `https://www.tiktok.com/v/${mobile[1]}`;
     } else if (host === 'vm.tiktok.com' || host === 'vt.tiktok.com') {
       const m = /^\/([A-Za-z0-9]+)/.exec(path);
       if (m) clean = `https://${host}/${m[1]}/`;
