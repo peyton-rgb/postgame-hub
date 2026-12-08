@@ -129,6 +129,8 @@ export interface Campaign {
     hidden_platform_cards?: string[];
     hidden_heroes?: HeroMetricOverrideKey[];
     brand_logo_url?: string;
+    /** Optional 16x9 video that replaces the logo/title header on the recap page. */
+    header_video_url?: string;
     key_takeaways?: string;
     kpi_targets?: KpiTargets;
     budget?: number;

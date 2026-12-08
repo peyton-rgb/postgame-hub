@@ -838,6 +838,12 @@ function EventMediaCard({ item }: { item: Media }) {
 // Full-bleed autoplaying hero for a landscape event video. Muted+loop by
 // default (so autoplay is allowed); click the video or the button to unmute.
 function EventHeroVideo({ item }: { item: Media }) {
+  return <LoopingHeroVideo src={item.file_url} />;
+}
+
+// Shared full-width muted/looping video with an unmute button. Used by the
+// event hero videos and by the optional recap header video.
+function LoopingHeroVideo({ src, className = "" }: { src: string; className?: string }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [muted, setMuted] = useState(true);
   const toggleMute = () => {
@@ -851,13 +857,13 @@ function EventHeroVideo({ item }: { item: Media }) {
     <div className="relative w-full bg-black">
       <video
         ref={videoRef}
-        src={item.file_url}
+        src={src}
         autoPlay
         muted
         loop
         playsInline
         onClick={toggleMute}
-        className="w-full block bg-black cursor-pointer"
+        className={`w-full block bg-black cursor-pointer ${className}`}
       />
       <button
         onClick={toggleMute}
@@ -1483,6 +1489,30 @@ export function CampaignRecap({
       )}
 
       {/* ── SECTION 1: HERO HEADER ─────────────────────────── */}
+      {/* A recap with settings.header_video_url shows that 16x9 video (half
+          width, centred, with a blurred copy of it filling the band) in
+          place of the logo / title / tag header. Every other recap
+          keeps the header below unchanged. */}
+      {settings.header_video_url ? (
+        <div className="relative overflow-hidden bg-black px-6 md:px-12 py-6 md:py-8">
+          {/* Fill: a blurred, muted copy of the same video covers the whole
+              band behind the main player, so the sides aren't empty. */}
+          <video
+            src={settings.header_video_url}
+            autoPlay
+            muted
+            loop
+            playsInline
+            aria-hidden="true"
+            tabIndex={-1}
+            className="absolute inset-0 w-full h-full object-cover scale-110 blur-2xl brightness-[0.85] pointer-events-none"
+          />
+          {/* Main player: full width on phones, half the page width (centred) from md up. */}
+          <div className="relative w-full md:w-1/2 mx-auto overflow-hidden">
+            <LoopingHeroVideo src={settings.header_video_url} className="aspect-video object-cover" />
+          </div>
+        </div>
+      ) : (
       <div className="relative px-6 md:px-12 pt-10 md:pt-14 pb-10 md:pb-14 bg-gradient-to-b from-white/[0.08] to-transparent">
         <div className="flex flex-col items-center text-center gap-6">
           {/* Brand logo — big, no container. Wendy's gets a slightly larger
@@ -1512,6 +1542,7 @@ export function CampaignRecap({
           </div>
         </div>
       </div>
+      )}
 
       {/* ── SECTION 0: EVENT CONTENT (gallery-first) ──────────── */}
       {isEvent && eventMedia.length > 0 && (
