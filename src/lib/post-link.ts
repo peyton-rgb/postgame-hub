@@ -126,3 +126,28 @@ export function checkPlatformLink(platform: Platform, value: unknown): LiveUrlCh
   }
   return clean ? { ok: true, url: clean } : fail();
 }
+
+// ---- ad codes ----------------------------------------------------------------
+// The Instagram partnership ad code and the TikTok Spark code an athlete pastes
+// after their link. Only those two platforms have codes. A code is an opaque
+// string from the app (Spark codes start with "#" and can hold + / =), so the
+// check is shape only: one token, no spaces, not a link, sane length.
+
+export type CodePlatform = 'instagram' | 'tiktok';
+export const CODE_PLATFORMS: CodePlatform[] = ['instagram', 'tiktok'];
+
+export type AdCodeCheck = { ok: true; code: string } | { ok: false; error: string };
+
+export function checkAdCode(platform: CodePlatform, value: unknown): AdCodeCheck {
+  const name = platform === 'tiktok' ? 'Spark code' : 'ad code';
+  const fail = (error: string): AdCodeCheck => ({ ok: false, error });
+  if (typeof value !== 'string' || !value.trim()) return fail(`Paste your ${name}.`);
+  const code = value.trim();
+  if (/^https?:\/\//i.test(code) || /\b(instagram|tiktok)\.com\//i.test(code)) {
+    return fail(`That's a link. Paste your ${name} here, not the post link.`);
+  }
+  if (/\s/.test(code)) return fail(`That doesn't look like a ${name}. Copy it again and paste it here.`);
+  if (code.length < 6) return fail(`That ${name} looks too short. Copy it again and paste it here.`);
+  if (code.length > 600) return fail(`That ${name} is too long. Copy it again and paste it here.`);
+  return { ok: true, code };
+}

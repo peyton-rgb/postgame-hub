@@ -43,8 +43,8 @@
 
 import { randomUUID } from 'crypto';
 import { createLiveServiceSupabase } from '@/lib/supabase-server';
-import { PLATFORMS, type Platform } from '@/lib/post-link';
-import { mirrorLinkToSheet, mirrorStoryToDriveAndSheet } from '@/lib/posting-sheet-sync';
+import { CODE_PLATFORMS, PLATFORMS, type CodePlatform, type Platform } from '@/lib/post-link';
+import { mirrorCodeToSheet, mirrorLinkToSheet, mirrorStoryToDriveAndSheet } from '@/lib/posting-sheet-sync';
 import {
   BRAND_LOGO_COLUMNS,
   pickBrandLogo,
@@ -174,6 +174,8 @@ export type DeliverPost = {
   link: { liveUrl: string | null; postedAt: string | null };
   /** Per-platform post links (migration 075). Missing key = not in yet. */
   links: Partial<Record<Platform, string>>;
+  /** Instagram ad code / TikTok Spark code per platform (migration 101). Missing key = not in yet. */
+  codes: Partial<Record<CodePlatform, string>>;
   /** The Story screenshot, once the athlete has sent it. */
   storyScreenshot?: { url: string };
 };
@@ -382,23 +384,47 @@ async function loadPhotos(packageIds: string[]): Promise<Map<string, DeliverPhot
  * Per-platform links for these posts. Before migration 075 the table does not
  * exist; that is logged and treated as "no links yet" so the page still works.
  */
-async function loadLinks(packageIds: string[]): Promise<Map<string, Partial<Record<Platform, string>>>> {
-  const byPackage = new Map<string, Partial<Record<Platform, string>>>();
-  if (!packageIds.length) return byPackage;
-  const { data, error } = await createLiveServiceSupabase()
+type LinkMaps = {
+  links: Map<string, Partial<Record<Platform, string>>>;
+  codes: Map<string, Partial<Record<CodePlatform, string>>>;
+};
+
+async function loadLinks(packageIds: string[]): Promise<LinkMaps> {
+  const out: LinkMaps = { links: new Map(), codes: new Map() };
+  if (!packageIds.length) return out;
+  const supabase = createLiveServiceSupabase();
+  type LinkRow = { package_id: string; platform: Platform; url: string; ad_code?: string | null };
+  const first = await supabase
     .from('posting_package_links')
-    .select('package_id, platform, url')
+    .select('package_id, platform, url, ad_code')
     .in('package_id', packageIds);
+  let data = first.data as LinkRow[] | null;
+  let error = first.error;
+  if (error?.code === UNDEFINED_COLUMN) {
+    // Before migration 101: links still load, just without codes.
+    const retry = await supabase
+      .from('posting_package_links')
+      .select('package_id, platform, url')
+      .in('package_id', packageIds);
+    data = retry.data as LinkRow[] | null;
+    error = retry.error;
+  }
   if (error) {
     console.error('deliver: link lookup failed', error);
-    return byPackage;
+    return out;
   }
-  for (const r of (data as { package_id: string; platform: Platform; url: string }[] | null) ?? []) {
-    const cur = byPackage.get(r.package_id) ?? {};
+  const rows = data ?? [];
+  for (const r of rows) {
+    const cur = out.links.get(r.package_id) ?? {};
     cur[r.platform] = r.url;
-    byPackage.set(r.package_id, cur);
+    out.links.set(r.package_id, cur);
+    if (r.ad_code && (CODE_PLATFORMS as string[]).includes(r.platform)) {
+      const c = out.codes.get(r.package_id) ?? {};
+      c[r.platform as CodePlatform] = r.ad_code;
+      out.codes.set(r.package_id, c);
+    }
   }
-  return byPackage;
+  return out;
 }
 
 /** The Story screenshot per post (kind 'story_screenshot'), if any. */
@@ -439,7 +465,7 @@ export async function loadDeliverView(token: string): Promise<DeliverView | null
   const deliverables = campaign?.deliverables ?? [];
   const rows = await loadAthletePosts(row);
   const ids = rows.map((r) => r.id);
-  const [photos, logos, links, stories] = await Promise.all([
+  const [photos, logos, { links, codes }, stories] = await Promise.all([
     loadPhotos(ids),
     loadLogos(supabase, campaign?.brand_id ?? null),
     loadLinks(ids),
@@ -489,6 +515,7 @@ export async function loadDeliverView(token: string): Promise<DeliverView | null
         ...(r.live_url ? { instagram: r.live_url } : {}),
         ...(links.get(r.id) ?? {}),
       },
+      codes: codes.get(r.id) ?? {},
       ...(stories.get(r.id) ? { storyScreenshot: stories.get(r.id) } : {}),
     };
   });
@@ -619,6 +646,7 @@ export const ALREADY_HAVE_STORY = "We already have your Story screenshot. Text u
 
 const UNIQUE_VIOLATION = '23505';
 const UNDEFINED_TABLE = '42P01';
+const UNDEFINED_COLUMN = '42703';
 
 /**
  * THE payment trigger. Marks one post Posted — status 'posted', posted_at
@@ -632,7 +660,7 @@ const UNDEFINED_TABLE = '42P01';
 export async function maybeMarkPosted(packageId: string): Promise<boolean> {
   const supabase = createLiveServiceSupabase();
   const [{ data: links, error: linkError }, { count: stories, error: storyError }] = await Promise.all([
-    supabase.from('posting_package_links').select('platform').eq('package_id', packageId),
+    supabase.from('posting_package_links').select('platform, ad_code').eq('package_id', packageId),
     supabase
       .from('posting_package_files')
       .select('id', { count: 'exact', head: true })
@@ -643,8 +671,13 @@ export async function maybeMarkPosted(packageId: string): Promise<boolean> {
     console.error('deliver: posted check failed', linkError ?? storyError);
     return false;
   }
-  const have = new Set(((links as { platform: string }[] | null) ?? []).map((l) => l.platform));
-  const complete = PLATFORMS.every((p) => have.has(p)) && (stories ?? 0) > 0;
+  const rows = (links as { platform: string; ad_code: string | null }[] | null) ?? [];
+  const have = new Set(rows.map((l) => l.platform));
+  // Instagram and TikTok also need their ad code (migration 101) before the
+  // post counts as Posted — Posted is what starts payment.
+  const coded = new Set(rows.filter((l) => !!l.ad_code?.trim()).map((l) => l.platform));
+  const complete =
+    PLATFORMS.every((p) => have.has(p)) && CODE_PLATFORMS.every((p) => coded.has(p)) && (stories ?? 0) > 0;
   if (!complete) return false;
 
   const { data, error } = await supabase
@@ -714,6 +747,84 @@ export async function writeLink(
   // Copy the link into the campaign's tracking sheet, if it has one.
   // Best effort — never fails the athlete's save.
   await mirrorLinkToSheet(state.id, platform, url);
+
+  await maybeMarkPosted(state.id);
+  return { ok: true };
+}
+
+// ---- ad codes (migration 101) -------------------------------------------------
+
+export const ALREADY_HAVE_CODE = "We already have your code. Text us if it's wrong.";
+
+/**
+ * Save the Instagram ad code or TikTok Spark code for one of the token's
+ * athlete's posts. The code must already be checked (checkAdCode). It goes on
+ * that platform's link row, so the link has to be in first (409 otherwise).
+ * Never overwrites: a row that already has a code is a 409.
+ */
+export async function writeCode(
+  token: string,
+  postId: string | null | undefined,
+  platform: CodePlatform,
+  code: string
+): Promise<AthleteSubmitResult> {
+  const state = await loadPackageState(token, postId);
+  if (!state) return { ok: false, status: 404, error: 'Package not found' };
+
+  const supabase = createLiveServiceSupabase();
+  const { data: row, error: readError } = await supabase
+    .from('posting_package_links')
+    .select('id, ad_code')
+    .eq('package_id', state.id)
+    .eq('platform', platform)
+    .maybeSingle();
+  if (readError) {
+    console.error('deliver: code read failed', readError);
+    return readError.code === UNDEFINED_COLUMN || readError.code === UNDEFINED_TABLE
+      ? { ok: false, status: 503, error: 'Saving codes opens soon. Text us your code for now.' }
+      : { ok: false, status: 500, error: 'Could not save. Please try again.' };
+  }
+
+  let linkRowId = (row as { id: string; ad_code: string | null } | null)?.id ?? null;
+  if ((row as { ad_code: string | null } | null)?.ad_code) {
+    return { ok: false, status: 409, error: ALREADY_HAVE_CODE };
+  }
+
+  // An Instagram link saved before migration 075 lives only in live_url:
+  // give it its link row now so the code has somewhere to go.
+  if (!linkRowId && platform === 'instagram' && state.live_url) {
+    const { data: made, error: makeError } = await supabase
+      .from('posting_package_links')
+      .insert({ package_id: state.id, platform, url: state.live_url })
+      .select('id')
+      .maybeSingle();
+    if (makeError) {
+      console.error('deliver: legacy link row failed', makeError);
+      return { ok: false, status: 500, error: 'Could not save. Please try again.' };
+    }
+    linkRowId = (made as { id: string } | null)?.id ?? null;
+  }
+  if (!linkRowId) {
+    return { ok: false, status: 409, error: 'Save the link to your post first, then paste your code.' };
+  }
+
+  const { data: updated, error: writeError } = await supabase
+    .from('posting_package_links')
+    .update({ ad_code: code, ad_code_submitted_at: new Date().toISOString() })
+    .eq('id', linkRowId)
+    .is('ad_code', null)
+    .select('id');
+  if (writeError) {
+    console.error('deliver: code write failed', writeError);
+    return { ok: false, status: 500, error: 'Could not save. Please try again.' };
+  }
+  if (!((updated as unknown[] | null) ?? []).length) {
+    return { ok: false, status: 409, error: ALREADY_HAVE_CODE };
+  }
+
+  // Copy the code into the campaign's tracking sheet, next to the link.
+  // Best effort — never fails the athlete's save.
+  await mirrorCodeToSheet(state.id, platform, code);
 
   await maybeMarkPosted(state.id);
   return { ok: true };
