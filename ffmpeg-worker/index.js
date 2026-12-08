@@ -710,7 +710,9 @@ app.post("/captions", authenticate, async (req, res) => {
       log: (msg) => console.log(`[captions] ${jobId}: ${msg}`),
     });
 
-    if (check.problems.length) {
+    // Too many lines failed → save nothing. A few → save, and the Hub flags
+    // the lines to look at (check.problems).
+    if (check.blocking || !outPath) {
       const summary = check.problems.slice(0, 3).map((p) => `"${p.line}" (${p.problem})`).join(", ");
       throw Object.assign(new Error(`${check.problems.length} of ${check.total} caption lines failed the check: ${summary}. Nothing was saved.`), { check });
     }

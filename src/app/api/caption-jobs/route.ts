@@ -5,8 +5,9 @@
 // GET  /api/caption-jobs          → the 50 most recent runs (the page polls this)
 // POST /api/caption-jobs { link } → queue captions for:
 //        - a video link: that one video
-//        - a folder link (e.g. an athlete's "No Captions" folder): every video in
-//          it, skipping any already done or already in line
+//        - a folder link (an athlete's folder or its "No Captions" folder): every
+//          video in it or in folders inside it (3 levels), skipping "Captions"
+//          folders, captioned copies, and videos already done or in line
 //      then starts the next job (jobs run one at a time — caption-jobs-queue.ts).
 //      The worker reports back to /api/caption-jobs/callback.
 //
@@ -25,6 +26,44 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 30;
 
 const FOLDER = "application/vnd.google-apps.folder";
+
+/** A link we turned away. Logged so a "it didn't work" can be traced to the
+ *  exact link and reason without asking (shows in Vercel's runtime logs). */
+function refuse(email: string | null | undefined, link: unknown, error: string, status = 400) {
+  console.error(`[caption-jobs refused] ${email ?? "?"} | ${error} | link=${String(link ?? "").slice(0, 300)}`);
+  return NextResponse.json({ error }, { status });
+}
+
+/** Every video in a folder and in the folders inside it, up to 3 levels down.
+ *  Skips the tool's own "Captions" output folders and captioned copies. */
+async function videosInFolder(drive: ReturnType<typeof google.drive>, folderId: string) {
+  const videos: { id: string; name: string }[] = [];
+  let level = [folderId];
+  for (let depth = 0; depth < 3 && level.length; depth++) {
+    const next: string[] = [];
+    for (const parent of level) {
+      let pageToken: string | undefined;
+      do {
+        const list = await drive.files.list({
+          q: `'${parent}' in parents and trashed=false and (mimeType contains 'video/' or mimeType = '${FOLDER}')`,
+          supportsAllDrives: true, includeItemsFromAllDrives: true, corpora: "allDrives",
+          fields: "nextPageToken, files(id, name, mimeType)", orderBy: "name", pageSize: 200, pageToken,
+        });
+        for (const f of list.data.files || []) {
+          const name = f.name || "";
+          if (f.mimeType === FOLDER) {
+            if (!/^captions?$/i.test(name.trim())) next.push(f.id!);
+          } else if (!/- captioned/i.test(name)) {
+            videos.push({ id: f.id!, name: name || "Untitled video" });
+          }
+        }
+        pageToken = list.data.nextPageToken || undefined;
+      } while (pageToken && videos.length < 200);
+    }
+    level = next;
+  }
+  return videos;
+}
 
 export async function GET(request: NextRequest) {
   const actor = await getAdminActor("staff");
@@ -47,10 +86,8 @@ export async function POST(request: NextRequest) {
   const { link } = await request.json().catch(() => ({ link: "" }));
   const parsed = parseDriveLink(link);
   if (!parsed) {
-    return NextResponse.json(
-      { error: "That doesn't look like a Google Drive link. Paste the link to a video, or to a folder of videos." },
-      { status: 400 },
-    );
+    return refuse(actor.email, link,
+      "That doesn't look like a Google Drive link. Paste the link to a video, or to a folder of videos.");
   }
   if (!process.env.FFMPEG_WORKER_URL || !process.env.FFMPEG_WORKER_SECRET) {
     return NextResponse.json({ error: "The video worker isn't configured." }, { status: 500 });
@@ -62,25 +99,19 @@ export async function POST(request: NextRequest) {
   try {
     const f = await drive.files.get({ fileId: parsed.id, supportsAllDrives: true, fields: "id, name, mimeType" });
     if (f.data.mimeType === FOLDER) {
-      const list = await drive.files.list({
-        q: `'${parsed.id}' in parents and mimeType contains 'video/' and trashed=false`,
-        supportsAllDrives: true, includeItemsFromAllDrives: true, corpora: "allDrives",
-        fields: "files(id, name)", orderBy: "name", pageSize: 200,
-      });
-      videos = (list.data.files || []).map((v) => ({ id: v.id!, name: v.name || "Untitled video" }));
+      videos = await videosInFolder(drive, parsed.id);
       if (!videos.length) {
-        return NextResponse.json({ error: `There are no videos in "${f.data.name}".` }, { status: 400 });
+        return refuse(actor.email, link, `There are no videos in "${f.data.name}" or the folders inside it.`);
       }
     } else if (String(f.data.mimeType || "").startsWith("video/")) {
       videos = [{ id: f.data.id!, name: f.data.name || "Untitled video" }];
     } else {
-      return NextResponse.json({ error: `"${f.data.name}" isn't a video or a folder.` }, { status: 400 });
+      return refuse(actor.email, link, `"${f.data.name}" isn't a video or a folder.`);
     }
-  } catch {
-    return NextResponse.json(
-      { error: "Couldn't open that link. Check it, and that it's in the Postgame shared drive." },
-      { status: 400 },
-    );
+  } catch (err) {
+    console.error(`[caption-jobs refused] detail: ${(err as Error)?.message ?? err}`);
+    return refuse(actor.email, link,
+      "Couldn't open that link. Check that the video is in the Postgame shared drive, then try again.");
   }
 
   // Never queue a video twice. A single video link can redo a finished video
@@ -95,12 +126,9 @@ export async function POST(request: NextRequest) {
   const skip = new Set((existing || []).filter((r) => skipStatuses.includes(r.status)).map((r) => r.drive_file_id));
   const toAdd = videos.filter((v) => !skip.has(v.id));
   if (!toAdd.length) {
-    return NextResponse.json(
-      { error: parsed.kind === "folder"
-          ? "Every video in that folder is already captioned or in line."
-          : `"${videos[0].name}" is already being captioned.` },
-      { status: 400 },
-    );
+    return refuse(actor.email, link, parsed.kind === "folder"
+      ? "Every video in that folder is already captioned or in line."
+      : `"${videos[0].name}" is already being captioned.`);
   }
 
   const { data: jobs, error } = await supabase
