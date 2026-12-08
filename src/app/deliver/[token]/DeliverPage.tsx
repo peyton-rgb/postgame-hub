@@ -899,7 +899,7 @@ function CodeField({
   }
 
   return (
-    <div style={{ marginTop: 22 }}>
+    <div className="codefield">
       <label className="flabel" htmlFor={id}>
         {label}
       </label>
