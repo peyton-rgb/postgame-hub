@@ -97,9 +97,9 @@ function fallbackQuickSteps(platform: string, who: string): string[] {
   if (platform === 'tiktok') {
     return [
       'Tap <b>+</b> → <b>Upload</b> → pick the video → <b>Next</b>.',
-      'Tap <b>Select cover</b> → <b>Upload cover</b> → pick the cover photo.',
+      'Tap <b>Edit cover</b> → <b>Upload</b> → pick the cover photo → <b>Save</b>.',
       `Paste your caption. Type <b>@${who}</b> in it so the tag links.`,
-      '<b>More options</b> → <b>Branded content</b> → switch on <b>Paid partnership</b> → add the brand.',
+      '<b>More</b> → <b>Content disclosure and ads</b> → switch on <b>Disclose commercial content</b> → check <b>Branded content</b>.',
       'Tap <b>Post</b>.',
     ];
   }
@@ -1103,14 +1103,14 @@ function tiktokTaps(feed: boolean, who: string, photoCount: number): string[] {
         'Tap <b>+</b> → <b>Upload</b> → <b>Photos</b>.',
         `Pick all ${photoCount || 'your'} photos <b>in the order shown above</b> → <b>Next</b>.`,
         `Paste your caption. Type <b>@${who}</b> in it so the tag links.`,
-        '<b>More options</b> → <b>Content disclosure</b> → switch on <b>Brand content</b>.',
+        '<b>More</b> → <b>Content disclosure and ads</b> → switch on <b>Disclose commercial content</b> → check <b>Branded content</b>.',
         'Tap <b>Post</b>.',
       ]
     : [
         'Tap <b>+</b> → <b>Upload</b> → pick the video → <b>Next</b>.',
-        'Tap <b>Select cover</b> → <b>Upload cover</b> → pick the cover photo.',
+        'Tap <b>Edit cover</b> → <b>Upload</b> → pick the cover photo → <b>Save</b>.',
         `Paste your caption. Type <b>@${who}</b> in it so the tag links.`,
-        '<b>More options</b> → <b>Content disclosure</b> → switch on <b>Brand content</b>.',
+        '<b>More</b> → <b>Content disclosure and ads</b> → switch on <b>Disclose commercial content</b> → check <b>Branded content</b>.',
         'Tap <b>Post</b>.',
       ];
 }
@@ -1119,6 +1119,32 @@ function xTaps(feed: boolean): string[] {
   return feed
     ? ['Tap <b>+</b> → attach photos <b>1–4</b>, in order.', 'Paste your caption.', 'Tap <b>Post</b>.']
     : ['Tap <b>+</b> → attach the video.', 'Paste your caption.', 'Tap <b>Post</b>.'];
+}
+
+// Posting walkthrough videos for TikTok and X (video posts). Generic: no campaign names on screen.
+const POST_WALK: Record<'tiktok' | 'x', { src: string; poster: string; title: string }> = {
+  tiktok: { src: '/posting/howto/tiktok-post.mp4', poster: '/posting/howto/tiktok-post.jpg', title: 'How to post your TikTok, every tap' },
+  x: { src: '/posting/howto/x-post.mp4', poster: '/posting/howto/x-post.jpg', title: 'How to post on X, every tap' },
+};
+
+function PostWalk({ platform }: { platform: 'tiktok' | 'x' }) {
+  const [open, setOpen] = useState(false);
+  const w = POST_WALK[platform];
+  return (
+    <>
+      <button type="button" className="tk-walk" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+        <span className="tk-play" aria-hidden="true">
+          <svg width="12" height="14" viewBox="0 0 10 12"><path d="M1.5 1l7.5 5-7.5 5z" fill="currentColor" /></svg>
+        </span>
+        <span className="tk-walk-t">
+          <span className="tk-walk-h">{open ? 'Hide the walkthrough' : 'Walk me through it'}</span>
+          <span className="tk-walk-s">Stuck on a step? See every tap on screen.</span>
+        </span>
+        <span className="tk-walk-c">{CHEVRON}</span>
+      </button>
+      {open && <HowToVideo src={w.src} poster={w.poster} title={w.title} />}
+    </>
+  );
 }
 
 function Taps({ items }: { items: string[] }) {
@@ -1694,8 +1720,9 @@ function PostScreen({
           <div className="tk-cpad">
             <Taps items={tiktokTaps(feed, who, photos.length)} />
             <div className="tk-callout">
-              <b>Don&apos;t skip 04.</b> TikTok requires the brand content label on paid posts.
+              <b>Don&apos;t skip 04.</b> TikTok requires the branded content label on paid posts.
             </div>
+            {!feed && <PostWalk key={post.postId} platform="tiktok" />}
           </div>
           <div className="tk-tear">
             <LinkField
@@ -1706,7 +1733,7 @@ function PostScreen({
               placeholder="tiktok.com/t/…"
               helper={
                 <>
-                  On your TikTok: tap <b>Share</b> → <b>Copy link</b>.
+                  On your TikTok: tap <b>···</b> → <b>Copy link</b>.
                 </>
               }
               buttonLabel="Save link"
@@ -1747,6 +1774,7 @@ function PostScreen({
           </div>
           <div className="tk-cpad">
             <Taps items={xTaps(feed)} />
+            {!feed && <PostWalk key={post.postId} platform="x" />}
             {feed && xPhotos.length > 0 && (
               <>
                 <div className="xrow">
