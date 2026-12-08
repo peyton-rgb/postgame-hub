@@ -11,6 +11,7 @@
 //   • calendar.freebusy — see when you're busy (no event details)
 //
 // Run with:  node --env-file=.env.local scripts/auth-google-calendar.js
+// (From the hub-claude worktree: ENV_PATH=../hub/.env.local node --env-file=../hub/.env.local scripts/auth-google-calendar.js)
 // Sign in as peyton@pstgm.com when the browser asks.
 
 const fs = require('fs');
@@ -96,18 +97,22 @@ async function main() {
   }
   console.log('Check passed: the key can see your work calendar.');
 
-  // 3. Save to .env.local (only this one line) and print for Vercel.
-  const envPath = path.resolve(__dirname, '..', '.env.local');
-  let env = fs.readFileSync(envPath, 'utf8');
-  const line = `GOOGLE_CALENDAR_REFRESH_TOKEN=${tokens.refresh_token}`;
-  env = /^GOOGLE_CALENDAR_REFRESH_TOKEN=/m.test(env)
-    ? env.replace(/^GOOGLE_CALENDAR_REFRESH_TOKEN=.*$/m, line)
-    : env + (env.endsWith('\n') ? '' : '\n') + line + '\n';
-  fs.writeFileSync(envPath, env);
-
-  console.log(`\nSaved to ${envPath}`);
+  // 3. Print for Vercel first, then try to save to .env.local (only this one line).
   console.log('\nPaste this into Vercel as the value of GOOGLE_CALENDAR_REFRESH_TOKEN (treat it like a password):\n');
   console.log(tokens.refresh_token + '\n');
+
+  const envPath = process.env.ENV_PATH || path.resolve(__dirname, '..', '.env.local');
+  try {
+    let env = fs.readFileSync(envPath, 'utf8');
+    const line = `GOOGLE_CALENDAR_REFRESH_TOKEN=${tokens.refresh_token}`;
+    env = /^GOOGLE_CALENDAR_REFRESH_TOKEN=/m.test(env)
+      ? env.replace(/^GOOGLE_CALENDAR_REFRESH_TOKEN=.*$/m, line)
+      : env + (env.endsWith('\n') ? '' : '\n') + line + '\n';
+    fs.writeFileSync(envPath, env);
+    console.log(`Also saved to ${envPath}`);
+  } catch {
+    console.log(`(Couldn't save to ${envPath}; that's fine, Vercel is what matters.)`);
+  }
 }
 
 main().catch((e) => { console.error('Failed:', e.message); process.exit(1); });
