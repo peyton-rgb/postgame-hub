@@ -45,13 +45,15 @@ async function main() {
   const oauth2 = new google.auth.OAuth2(CID, CSEC, redirectUri);
   const url = oauth2.generateAuthUrl({ access_type: 'offline', prompt: 'consent', scope: SCOPES });
 
-  console.log('\nOpen this link in a browser and sign in as peyton@pstgm.com:\n');
+  console.log('\nOpening Google in your browser now. Sign in as peyton@pstgm.com and click Allow.');
+  console.log('(If nothing opens, copy this link into Chrome on THIS Mac:)\n');
   console.log(url);
-  console.log('\nWaiting for Google (5 minute timeout)...\n');
+  console.log('\nWaiting for Google (15 minutes)...\n');
+  try { require('child_process').spawn('open', [url], { stdio: 'ignore', detached: true }).unref(); } catch {}
 
   let timer;
   const code = await new Promise((resolve, reject) => {
-    timer = setTimeout(() => reject(new Error('timeout waiting for Google')), 5 * 60 * 1000);
+    timer = setTimeout(() => reject(new Error('timeout waiting for Google')), 15 * 60 * 1000);
     server.on('request', (req, res) => {
       const u = new URL(req.url, redirectUri);
       const err = u.searchParams.get('error');
