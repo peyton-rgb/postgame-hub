@@ -8,9 +8,9 @@
 // HOW A VIDEO IS "WATCHED" WITHOUT DOWNLOADING IT
 // Frame.io already makes a contact sheet for every video: one image holding
 // 100 frames spread evenly across the clip, in a 10 x 10 grid. The route
-// (/api/cron/footage-notes) fetches that one image, cuts it into a top half
-// and a bottom half so each frame stays large enough to read, and asks Claude
-// to describe what happens. These helpers do the arithmetic around that:
+// (/api/cron/footage-notes) fetches that one image, cuts it into its rows
+// (ten frames each), labels every row with its frame numbers and times, and
+// asks Claude to describe what happens. These helpers do the arithmetic:
 // where the grid lines are, which frame is which second, and tidying the
 // answer before it is saved.
 //
@@ -66,22 +66,42 @@ export type SheetPart = {
 };
 
 /**
- * Split the sheet into a top band and a bottom band (one band if it only has
- * one row). Two bands keep each frame about twice as large as sending the
- * whole sheet as one picture.
+ * Split the sheet into one band per row of frames.
+ *
+ * The first version sent two tall bands of five rows each. The pilot showed
+ * Claude describing the right things at the wrong times: rows of near-identical
+ * frames are easy to miscount, so a moment that ran to frame 60 was filed as
+ * ending at frame 30. One row per picture, each introduced by its own frame
+ * numbers (see partCaption), leaves nothing to count but ten frames across.
+ * The frames come out the same size as before, because the width is what
+ * limits them.
  */
 export function splitSheet(layout: SheetLayout): SheetPart[] {
-  const usedRows = Math.min(layout.rows, Math.ceil(layout.frames / layout.cols));
-  const band = (firstRow: number, rowCount: number): SheetPart => ({
-    top: firstRow * (layout.tileH + layout.pad),
-    height: rowCount * (layout.tileH + layout.pad) - layout.pad,
-    firstFrame: firstRow * layout.cols + 1,
-    lastFrame: Math.min(layout.frames, (firstRow + rowCount) * layout.cols),
-    rows: rowCount,
-  });
-  if (usedRows <= 1) return [band(0, 1)];
-  const topRows = Math.ceil(usedRows / 2);
-  return [band(0, topRows), band(topRows, usedRows - topRows)];
+  const usedRows = Math.max(1, Math.min(layout.rows, Math.ceil(layout.frames / layout.cols)));
+  const parts: SheetPart[] = [];
+  for (let row = 0; row < usedRows; row++) {
+    parts.push({
+      top: row * (layout.tileH + layout.pad),
+      height: layout.tileH,
+      firstFrame: row * layout.cols + 1,
+      lastFrame: Math.min(layout.frames, (row + 1) * layout.cols),
+      rows: 1,
+    });
+  }
+  return parts;
+}
+
+/** 75 -> "1:15". Whole seconds are plenty for finding a shot. */
+export function clock(seconds: number): string {
+  const s = Math.max(0, Math.round(seconds));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+/** The line of text placed directly before a row's picture. */
+export function partCaption(part: SheetPart, layout: SheetLayout, durationSeconds: number | null): string {
+  const span = frameSpan(part.firstFrame, part.lastFrame, layout.frames, durationSeconds);
+  const when = span.start === null || span.end === null ? "" : ` (${clock(span.start)} to ${clock(span.end)})`;
+  return `Frames ${part.firstFrame} to ${part.lastFrame}${when}, left to right:`;
 }
 
 /**
@@ -94,13 +114,24 @@ export function splitSheet(layout: SheetLayout): SheetPart[] {
  */
 export const MAX_EDGE = 2576;
 export const MAX_TOKENS = 4784;
-export function fitSize(width: number, height: number): { width: number; height: number; tokens: number } {
+/**
+ * Picture budget for one whole sheet, shared evenly between its rows (the same
+ * total the two-band version used). Without it a vertical clip's tall rows
+ * would cost about three times a horizontal clip's.
+ */
+export const SHEET_TOKENS = 2 * MAX_TOKENS;
+export function fitSize(
+  width: number,
+  height: number,
+  maxTokens: number = MAX_TOKENS
+): { width: number; height: number; tokens: number } {
   const tokens = (w: number, h: number) => Math.ceil(w / 28) * Math.ceil(h / 28);
-  let scale = Math.min(1, MAX_EDGE / Math.max(width, height), Math.sqrt((MAX_TOKENS * 784) / (width * height)));
+  const cap = Math.max(1, Math.min(MAX_TOKENS, Math.floor(maxTokens)));
+  let scale = Math.min(1, MAX_EDGE / Math.max(width, height), Math.sqrt((cap * 784) / (width * height)));
   let w = Math.max(1, Math.floor(width * scale));
   let h = Math.max(1, Math.floor(height * scale));
   // Rounding up to whole patches can tip it just over; step down until it fits.
-  while (tokens(w, h) > MAX_TOKENS && scale > 0.05) {
+  while (tokens(w, h) > cap && scale > 0.05) {
     scale *= 0.98;
     w = Math.max(1, Math.floor(width * scale));
     h = Math.max(1, Math.floor(height * scale));
@@ -110,17 +141,13 @@ export function fitSize(width: number, height: number): { width: number; height:
 
 /** The sentence that tells Claude how to read the pictures it is given. */
 export function describeParts(layout: SheetLayout, parts: SheetPart[], durationSeconds: number | null): string {
-  const lines = parts.map(
-    (p, i) =>
-      `Image ${i + 1} holds frames ${p.firstFrame} to ${p.lastFrame}: ${p.rows} row${p.rows === 1 ? "" : "s"} of ${layout.cols}, read left to right, then top to bottom.`
-  );
   const length =
     durationSeconds && durationSeconds > 0
       ? `The clip is ${durationSeconds.toFixed(1)} seconds long, so each frame is about ${(durationSeconds / layout.frames).toFixed(2)} seconds after the one before it.`
       : "The clip's length is unknown.";
   return [
     `These are ${layout.frames} frames taken at even steps across one video clip, numbered 1 to ${layout.frames} in time order.`,
-    ...lines,
+    `They follow as ${parts.length} picture${parts.length === 1 ? "" : "s"}, one row of frames each. A line of text before every picture says which frame numbers it holds. Use those numbers for start_frame and end_frame.`,
     length,
   ].join("\n");
 }
@@ -139,6 +166,8 @@ export function frameSpan(
 }
 
 export const KINDS = ["raw", "edit", "graphic", "other"] as const;
+/** Most moments asked for per clip. Fast-cut edits otherwise run out of room mid-answer. */
+export const MAX_MOMENTS = 16;
 export const PEOPLE = ["none", "one", "two", "small group", "crowd"] as const;
 
 export type CleanMoment = { start_frame: number; end_frame: number; what: string };
@@ -246,10 +275,12 @@ export const NOTES_SYSTEM = `You are cataloguing video footage for Postgame, a s
 
 Rules:
 - Describe only what you can see in the frames. Never guess.
-- Never name a person and never guess who someone is. Describe people by what they wear and do (for example "player in a red number 12 jersey").
-- List a brand only when its logo or name is readable in a frame.
+- Never guess who someone is and never name a person from how they look. Describe people by what they wear and do (for example "player in a red number 12 jersey"). Words printed on screen are different: a caption, lower third, sign or jersey name may be copied exactly as written into text_on_screen.
+- List a brand only when its logo or name is readable in a frame. Do not compare an object to a brand that is not readable on it.
 - "raw" means untouched camera footage: one continuous shot or a few takes, no graphics. "edit" means a finished or partly finished cut: several different scenes, titles, logos or end cards. "graphic" means a title card, animation or screen recording with no live footage.
 - A moment is a stretch of frames showing the same thing. Give each one its first and last frame number. Cover the whole clip. A single continuous shot is one moment.
+- Write at most ${MAX_MOMENTS} moments. In a fast-cut edit, group neighbouring shots into sections rather than listing every cut.
+- Fill in the short fields (kind, setting, people_count and the lists) before the moments.
 - Keep every description short and concrete: who is in frame (by appearance), what they are doing, how the shot is framed.`;
 
 /** The form Claude fills in. Passed to the API as a tool so the answer is always structured. */

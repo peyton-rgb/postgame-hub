@@ -37,6 +37,8 @@ import {
   layoutFrom,
   splitSheet,
   describeParts,
+  partCaption,
+  SHEET_TOKENS,
   frameSpan,
   cleanNotes,
   searchText,
@@ -53,6 +55,9 @@ const JOB = "footage_notes";
 const TIME_BUDGET_MS = 225_000; // stop well inside the 300 s limit
 const AT_ONCE = 4; // videos described side by side
 const DEFAULT_MODEL = "claude-haiku-5-5";
+// Room for the answer. 1,800 was too little for fast-cut edits: all three in the
+// pilot stopped mid-form. Only the words actually written are billed.
+const MAX_ANSWER_TOKENS = 4000;
 
 async function authorized(req: Request): Promise<boolean> {
   const secret = process.env.CRON_SECRET;
@@ -130,7 +135,7 @@ async function describeOne(
   const sheetUrl = sheet?.url || sheet?.download_url;
   if (!sheetUrl) return fail("skipped", "Frame.io has no contact sheet for this file");
 
-  // 2. Download the sheet (one image) and cut it into a top and bottom band.
+  // 2. Download the sheet (one image) and cut it into its rows of frames.
   const imgRes = await fetch(sheetUrl, { cache: "no-store" });
   if (!imgRes.ok) return fail("error", `contact sheet download ${imgRes.status}`);
   const buf = Buffer.from(await imgRes.arrayBuffer());
@@ -141,7 +146,7 @@ async function describeOne(
   const images = await Promise.all(
     parts.map((p) => {
       const bandHeight = Math.min(p.height, (dims.height as number) - p.top);
-      const size = fitSize(dims.width as number, bandHeight);
+      const size = fitSize(dims.width as number, bandHeight, SHEET_TOKENS / parts.length);
       return sharp(buf)
         .extract({ left: 0, top: p.top, width: dims.width as number, height: bandHeight })
         .resize({ width: size.width, height: size.height, fit: "fill" })
@@ -165,7 +170,7 @@ async function describeOne(
   try {
     response = await anthropic.messages.create({
       model,
-      max_tokens: 1800,
+      max_tokens: MAX_ANSWER_TOKENS,
       system: NOTES_SYSTEM,
       tools: [NOTES_TOOL],
       tool_choice: { type: "tool", name: NOTES_TOOL.name },
@@ -173,11 +178,15 @@ async function describeOne(
         {
           role: "user",
           content: [
-            { type: "text", text: context },
-            ...images.map((b) => ({
-              type: "image" as const,
-              source: { type: "base64" as const, media_type: "image/jpeg" as const, data: b.toString("base64") },
-            })),
+            { type: "text" as const, text: context },
+            // Each row's picture comes straight after the line saying which frames it holds.
+            ...images.flatMap((b, i) => [
+              { type: "text" as const, text: partCaption(parts[i], layout, duration) },
+              {
+                type: "image" as const,
+                source: { type: "base64" as const, media_type: "image/jpeg" as const, data: b.toString("base64") },
+              },
+            ]),
           ],
         },
       ],
@@ -194,13 +203,17 @@ async function describeOne(
 
   const usage = usageFrom(model, response.usage);
   const toolUse = response.content.find((c) => c.type === "tool_use");
-  const notes = cleanNotes(toolUse && "input" in toolUse ? toolUse.input : null, layout.frames);
+  // An answer that ran out of room is half a form: in the pilot, cut-off answers
+  // were saved with the moments or the tags missing. Record it as an error
+  // instead, so it is retried rather than trusted.
+  const cutOff = response.stop_reason === "max_tokens";
+  const notes = cutOff ? null : cleanNotes(toolUse && "input" in toolUse ? toolUse.input : null, layout.frames);
   if (!notes) {
     await supabase
       .from("footage_notes")
       .update({
         status: "error",
-        error: "Claude returned no usable notes",
+        error: cutOff ? "Claude's answer was cut off before it finished" : "Claude returned no usable notes",
         attempts: row.attempts + 1,
         model,
         input_tokens: usage.input_tokens,
