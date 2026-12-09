@@ -111,10 +111,32 @@ function formatStamp(iso: string): string {
   return `${date} · ${time}`;
 }
 
+/** Who the page is for. Drives the heading and which API route the form posts
+ *  to, so athlete W-9s and videographer W-9s never land in the same place. */
+export type W9Audience = "videographer" | "athlete";
+
+const AUDIENCE_LABEL: Record<W9Audience, string> = {
+  videographer: "Videographer",
+  athlete: "Athlete",
+};
+
+const AUDIENCE_ENDPOINT: Record<W9Audience, string> = {
+  // Kept at /api/w9 so a videographer page already open in someone's browser
+  // keeps working through the deploy.
+  videographer: "/api/w9",
+  athlete: "/api/w9/athletes",
+};
+
 export default function W9Form({
+  audience,
+  taxYear,
   logoPrimaryUrl,
   logoDarkUrl,
 }: {
+  audience: W9Audience;
+  /** The year this W-9 files under, worked out on the server in Eastern time —
+   *  the same year the upload route uses for the Drive folder and sheet tab. */
+  taxYear: number;
   logoPrimaryUrl: string | null;
   logoDarkUrl: string | null;
 }) {
@@ -193,7 +215,7 @@ export default function W9Form({
     // XHR rather than fetch(): fetch gives no upload progress, and the send
     // button IS the progress bar in this design.
     const xhr = new XMLHttpRequest();
-    xhr.open("POST", "/api/w9");
+    xhr.open("POST", AUDIENCE_ENDPOINT[audience]);
     xhr.upload.onprogress = (e) => {
       if (e.lengthComputable) setProgress(Math.round((e.loaded / e.total) * 100));
     };
@@ -285,7 +307,9 @@ export default function W9Form({
         <Header logo={logoPrimaryUrl} />
         <div className="sf-page">
           <div className="sf-top">
-            <h1 className="d sf-h1">Send us your W-9</h1>
+            <h1 className="d sf-h1">
+              {taxYear} {AUDIENCE_LABEL[audience]} W-9
+            </h1>
             <div className="sf-sub">We need a signed W-9 on file before we can pay you.</div>
             <div className="sf-sub sf-deliv">Takes about two minutes.</div>
           </div>
