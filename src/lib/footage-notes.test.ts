@@ -13,7 +13,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { layoutFrom, splitSheet, partCaption, clock, frameSpan, cleanNotes, searchText, describeParts, fitSize, MAX_EDGE, MAX_TOKENS, SHEET_TOKENS, NOTES_SYSTEM, MAX_MOMENTS } from "./footage-notes.ts";
+import { layoutFrom, splitSheet, partCaption, clock, spillIndex, frameSpan, cleanNotes, searchText, describeParts, fitSize, MAX_EDGE, MAX_TOKENS, SHEET_TOKENS, NOTES_SYSTEM, MAX_MOMENTS } from "./footage-notes.ts";
 
 const VERTICAL = { frames: 100, padding: 1, thumb_width: 270, thumb_height: 480 };
 const HORIZONTAL = { frames: 100, padding: 1, thumb_width: 480, thumb_height: 270 };
@@ -151,4 +151,35 @@ test("a row is shrunk to its share of the sheet's budget, and never enlarged", (
   // With no share given it is the single-picture limit, as before.
   assert.ok(fitSize(2709, 2404).tokens <= MAX_TOKENS);
   assert.deepEqual(fitSize(800, 600), { width: 800, height: 600, tokens: 29 * 22 });
+});
+
+test("form markup that spills into a sentence is cut off, and the spilled field is recovered", () => {
+  // Word for word what came back for MPA_CANES_V5.mp4 in the pilot.
+  const notes = cleanNotes(
+    {
+      summary:
+        'Closing shots of people in 30th Anniversary MPA shirts at a Cane\'s stand.</summary>\n<parameter name="setting">football stadium field, stadium stands, Cane\'s event booth',
+      kind: "edit",
+      moments: [{ start_frame: 1, end_frame: 3, what: "Quarterback throws.</what>" }],
+    },
+    100
+  )!;
+  assert.equal(notes.summary, "Closing shots of people in 30th Anniversary MPA shirts at a Cane's stand.");
+  assert.equal(notes.setting, "football stadium field, stadium stands, Cane's event booth");
+  assert.equal(notes.moments[0].what, "Quarterback throws.");
+});
+
+test("ordinary text with a less-than sign is left alone", () => {
+  assert.equal(spillIndex("Score reads 3 < 5 on the board"), -1);
+  assert.equal(spillIndex("Player in a red <12> jersey"), -1);
+});
+
+test("a setting the model did supply is not overwritten by a spilled one", () => {
+  const notes = cleanNotes({ summary: 'A gym.</summary><parameter name="setting">wrong', kind: "raw", setting: "indoor gym", moments: [] }, 100)!;
+  assert.equal(notes.setting, "indoor gym");
+});
+
+test("the instructions keep printed names as quotations and never carry them forward", () => {
+  assert.ok(NOTES_SYSTEM.includes("Never use a name as the subject of a sentence"));
+  assert.ok(NOTES_SYSTEM.includes("Never carry a name to frames where it is not printed"));
 });
