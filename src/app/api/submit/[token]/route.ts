@@ -38,6 +38,7 @@ import { getDriveClient, ensureFolder, createFolder } from "@/lib/google-drive";
 import { getGoogleAuth } from "@/lib/google-auth";
 import { upsertTrackerAthlete } from "@/lib/tracker-sheet";
 import { linkAthleteInInternalSheet } from "@/lib/internal-sheet-link";
+import { athleteFullName, assetKindFor, campaignContext, contentFileName, highestIndex, type AssetKind } from "@/lib/content-file-names";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -76,12 +77,6 @@ function linkBlockedReason(link: SubmissionLink | null): { status: number; error
     return { status: 410, error: "This upload link has expired." };
   }
   return null;
-}
-
-/** Compact, title-cased name token for filenames — letters/numbers only, so
- *  the trailing _NN stays parseable ("o'brien" → "OBrien", "peyton" → "Peyton"). */
-function fileNamePart(s: string): string {
-  return titleCase(cleanNamePart(s)).replace(/[^\p{L}\p{N}]/gu, "");
 }
 
 /** Title-case a name, capitalizing after start / space / hyphen / apostrophe
@@ -162,10 +157,6 @@ async function listChildFolders(parentId: string): Promise<Array<{ id: string; n
   return out;
 }
 
-function escapeRegExp(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
 const IMAGE_RE = /^image\//i;
 const VIDEO_RE = /^video\//i;
 const HEIC_RE = /(heic|heif)/i;
@@ -185,11 +176,10 @@ function extFor(name: string, mimeType: string): string {
   return map[String(mimeType ?? "").toLowerCase()] ?? "";
 }
 
-/** Highest existing _NN index for `base` in the folder, so we can continue. */
-async function nextFileIndex(folderId: string, base: string): Promise<number> {
+/** Names of every (non-trashed) file in the folder, so numbering can continue. */
+async function listFileNames(folderId: string): Promise<string[]> {
   const drive = getDriveClient();
-  const re = new RegExp("^" + escapeRegExp(base) + "_(\\d+)");
-  let max = 0;
+  const names: string[] = [];
   let pageToken: string | undefined;
   do {
     const res = await drive.files.list({
@@ -201,19 +191,16 @@ async function nextFileIndex(folderId: string, base: string): Promise<number> {
       pageSize: 1000,
       pageToken,
     });
-    for (const f of res.data.files ?? []) {
-      const hit = f.name?.match(re);
-      if (hit) max = Math.max(max, parseInt(hit[1], 10));
-    }
+    for (const f of res.data.files ?? []) if (f.name) names.push(f.name);
     pageToken = res.data.nextPageToken ?? undefined;
   } while (pageToken);
-  return max + 1;
+  return names;
 }
 
 /** Create a Drive resumable upload session and return its session URL. */
 async function mintResumableSession(
   accessToken: string,
-  meta: { name: string; parents: string[]; mimeType: string; size?: number }
+  meta: { name: string; parents: string[]; mimeType: string; size?: number; description?: string }
 ): Promise<string> {
   const res = await fetch(
     "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true",
@@ -225,7 +212,12 @@ async function mintResumableSession(
         "X-Upload-Content-Type": meta.mimeType || "application/octet-stream",
         ...(meta.size ? { "X-Upload-Content-Length": String(meta.size) } : {}),
       },
-      body: JSON.stringify({ name: meta.name, parents: meta.parents, mimeType: meta.mimeType }),
+      body: JSON.stringify({
+        name: meta.name,
+        parents: meta.parents,
+        mimeType: meta.mimeType,
+        ...(meta.description ? { description: meta.description } : {}),
+      }),
     }
   );
   if (!res.ok) {
@@ -249,6 +241,10 @@ type Campaign = {
   manager_email: string | null;
   tracker_sheet_id: string | null;
   tracker_internal_sheet_id: string | null;
+  /** brands.name via brand_id — what file names use; null when unlinked. */
+  brand_name: string | null;
+  /** Year the campaign was created in the admin (falls back to the Hub row's). */
+  year: number | null;
 };
 
 /** What reading the campaign behind a link produced. Three outcomes, not two.
@@ -271,7 +267,7 @@ async function loadCampaign(campaignId: string): Promise<CampaignLoad> {
   // the very distinction this function exists to draw.
   const { data, error } = await supabase
     .from("campaign_recaps")
-    .select("id, name, drive_folder_id, drive_content_folder_id, brand_id, client_name, manager_email, tracker_sheet_id, tracker_internal_sheet_id")
+    .select("id, name, drive_folder_id, drive_content_folder_id, brand_id, client_name, manager_email, tracker_sheet_id, tracker_internal_sheet_id, admin_created_on, created_at, brand_row:brands!campaigns_brand_id_fkey(name)")
     .eq("id", campaignId)
     .maybeSingle();
 
@@ -291,7 +287,13 @@ async function loadCampaign(campaignId: string): Promise<CampaignLoad> {
     manager_email: string | null;
     tracker_sheet_id: string | null;
     tracker_internal_sheet_id: string | null;
+    admin_created_on: string | null;
+    created_at: string | null;
+    brand_row: { name: string | null } | { name: string | null }[] | null;
   };
+  const brandRow = Array.isArray(row.brand_row) ? row.brand_row[0] : row.brand_row;
+  const yearSource = row.admin_created_on ?? row.created_at;
+  const parsedYear = yearSource ? new Date(yearSource).getUTCFullYear() : NaN;
   return {
     ok: true,
     campaign: {
@@ -309,6 +311,8 @@ async function loadCampaign(campaignId: string): Promise<CampaignLoad> {
       manager_email: row.manager_email,
       tracker_sheet_id: row.tracker_sheet_id,
       tracker_internal_sheet_id: row.tracker_internal_sheet_id,
+      brand_name: brandRow?.name ?? null,
+      year: Number.isFinite(parsedYear) ? parsedYear : null,
     },
   };
 }
@@ -599,8 +603,15 @@ async function handleInit(req: NextRequest, link: SubmissionLink, who: Submitter
     who.last
   );
 
-  const fileBase = `${fileNamePart(who.first)}_${fileNamePart(who.last)}`;
-  let index = await nextFileIndex(athlete.id, fileBase);
+  // "{Athlete} {Photo|Reel} {NN} - {Brand} {Campaign} {Year} - v0.ext" — the
+  // Drive naming standard. NN continues per asset from what's in the folder.
+  const athleteName = athleteFullName(who.first, who.last);
+  const context = campaignContext(campaign.brand_name ?? campaign.brand, campaign.name, campaign.year);
+  const existing = await listFileNames(athlete.id);
+  const nextIndex: Record<AssetKind, number> = {
+    Photo: highestIndex(existing, athleteName, "Photo") + 1,
+    Reel: highestIndex(existing, athleteName, "Reel") + 1,
+  };
 
   const auth = getGoogleAuth();
   const accessToken = (await auth.getAccessToken()).token;
@@ -611,15 +622,24 @@ async function handleInit(req: NextRequest, link: SubmissionLink, who: Submitter
   const uploads: Array<{ clientId: string; driveName: string; sessionUrl: string }> = [];
   for (const f of files) {
     const mimeType = f.mimeType || "application/octet-stream";
-    const driveName = `${fileBase}_${String(index).padStart(2, "0")}${extFor(f.name ?? "", mimeType)}`;
+    const asset = assetKindFor(mimeType, f.name ?? "");
+    const driveName = contentFileName({
+      athlete: athleteName,
+      asset,
+      index: nextIndex[asset]++,
+      context,
+      ext: extFor(f.name ?? "", mimeType),
+    });
+    const original = String(f.name ?? "").trim();
     const sessionUrl = await mintResumableSession(accessToken, {
       name: driveName,
       parents: [athlete.id],
       mimeType,
       size: typeof f.size === "number" ? f.size : undefined,
+      // The standard keeps the athlete's original filename on the v0 copy.
+      description: original ? `Original file name: ${original}` : undefined,
     });
     uploads.push({ clientId: String(f.clientId ?? driveName), driveName, sessionUrl });
-    index++;
   }
 
   return NextResponse.json({ uploads });
