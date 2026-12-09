@@ -1,6 +1,6 @@
 // src/app/w9/athletes/page.tsx — public athlete W-9 page.
-// Uploads go to /api/w9/athletes → the "Athlete W-9s" Drive folder (one
-// subfolder per year) and the "Athletes <year>" tab of the W-9 Submissions Log.
+// Uploads go to /api/w9/athletes → Drive "W9 / <year> W-9s / <year> Athlete
+// W-9s" and the "Athletes <year>" tab of the W-9 Submissions Log.
 
 import type { Metadata } from "next";
 import W9Page from "../W9Page";
