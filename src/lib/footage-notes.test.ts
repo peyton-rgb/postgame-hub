@@ -13,7 +13,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { layoutFrom, splitSheet, frameSpan, cleanNotes, searchText, describeParts, fitSize, MAX_EDGE, MAX_TOKENS } from "./footage-notes.ts";
+import { layoutFrom, splitSheet, partCaption, clock, frameSpan, cleanNotes, searchText, describeParts, fitSize, MAX_EDGE, MAX_TOKENS, SHEET_TOKENS, NOTES_SYSTEM, MAX_MOMENTS } from "./footage-notes.ts";
 
 const VERTICAL = { frames: 100, padding: 1, thumb_width: 270, thumb_height: 480 };
 const HORIZONTAL = { frames: 100, padding: 1, thumb_width: 480, thumb_height: 270 };
@@ -31,26 +31,38 @@ test("a sheet with missing numbers is refused, not guessed", () => {
   assert.equal(layoutFrom(VERTICAL, 0, 0), null);
 });
 
-test("the sheet is cut into two bands that together hold every frame once", () => {
+test("the sheet is cut into one band per row, and together they hold every frame once", () => {
   const layout = layoutFrom(VERTICAL, 2709, 4809)!;
-  const [top, bottom] = splitSheet(layout);
-  assert.deepEqual([top.firstFrame, top.lastFrame, top.rows], [1, 50, 5]);
-  assert.deepEqual([bottom.firstFrame, bottom.lastFrame, bottom.rows], [51, 100, 5]);
-  assert.equal(top.top, 0);
-  assert.equal(top.height, 5 * 481 - 1);
-  assert.equal(bottom.top, 5 * 481);
-  assert.ok(bottom.top + bottom.height <= 4809);
+  const parts = splitSheet(layout);
+  assert.equal(parts.length, 10);
+  assert.deepEqual([parts[0].firstFrame, parts[0].lastFrame, parts[0].top, parts[0].height], [1, 10, 0, 480]);
+  assert.deepEqual([parts[5].firstFrame, parts[5].lastFrame, parts[5].top], [51, 60, 5 * 481]);
+  assert.deepEqual([parts[9].firstFrame, parts[9].lastFrame], [91, 100]);
+  // No frame is skipped or sent twice, and no band runs off the image.
+  parts.forEach((p, i) => {
+    if (i > 0) assert.equal(p.firstFrame, parts[i - 1].lastFrame + 1);
+    assert.ok(p.top + p.height <= 4809);
+  });
 });
 
-test("a short clip with fewer frames than the grid still splits cleanly", () => {
-  const layout = layoutFrom({ ...VERTICAL, frames: 23 }, 2709, 4809)!;
-  const parts = splitSheet(layout);
-  assert.equal(parts.length, 2);
-  assert.deepEqual([parts[0].firstFrame, parts[0].lastFrame], [1, 20]);
-  assert.deepEqual([parts[1].firstFrame, parts[1].lastFrame], [21, 23]);
+test("a short clip with fewer frames than the grid only sends the rows it uses", () => {
+  const parts = splitSheet(layoutFrom({ ...VERTICAL, frames: 23 }, 2709, 4809)!);
+  assert.equal(parts.length, 3);
+  assert.deepEqual([parts[2].firstFrame, parts[2].lastFrame], [21, 23]);
   const one = splitSheet(layoutFrom({ ...VERTICAL, frames: 7 }, 2709, 4809)!);
   assert.equal(one.length, 1);
   assert.deepEqual([one[0].firstFrame, one[0].lastFrame], [1, 7]);
+});
+
+test("each row is introduced by its own frame numbers and times", () => {
+  // The pilot clip that was mis-timed: 21.042 s, a throw that really ran to frame 60.
+  const layout = layoutFrom({ frames: 100, padding: 1, thumb_width: 496, thumb_height: 262 }, 4969, 2629)!;
+  const parts = splitSheet(layout);
+  assert.equal(partCaption(parts[0], layout, 21.042), "Frames 1 to 10 (0:00 to 0:02), left to right:");
+  assert.equal(partCaption(parts[5], layout, 21.042), "Frames 51 to 60 (0:11 to 0:13), left to right:");
+  assert.equal(partCaption(parts[9], layout, 21.042), "Frames 91 to 100 (0:19 to 0:21), left to right:");
+  assert.equal(partCaption(parts[0], layout, null), "Frames 1 to 10, left to right:");
+  assert.equal(clock(1082.08), "18:02");
 });
 
 test("frame numbers turn into the right seconds", () => {
@@ -114,23 +126,29 @@ test("search text carries the summary, tags and every moment", () => {
   for (const word of ["Team meal.", "chicken fingers", "Jug close-up", "edit"]) assert.ok(t.includes(word));
 });
 
-test("the instructions tell Claude which frames are in which picture", () => {
-  const layout = layoutFrom(VERTICAL, 2709, 4809)!;
+test("the instructions say how the pictures are laid out and cap the moments", () => {
+  const layout = layoutFrom(HORIZONTAL, 4809, 2709)!;
   const s = describeParts(layout, splitSheet(layout), 60);
-  assert.ok(s.includes("Image 1 holds frames 1 to 50"));
-  assert.ok(s.includes("Image 2 holds frames 51 to 100"));
+  assert.ok(s.includes("10 pictures, one row of frames each"));
   assert.ok(s.includes("0.60 seconds"));
+  assert.ok(NOTES_SYSTEM.includes(`at most ${MAX_MOMENTS} moments`));
 });
 
-test("a band is shrunk to what Claude reads at full detail, and never enlarged", () => {
-  const vertical = fitSize(2709, 2404); // top half of a vertical clip's sheet
-  assert.ok(vertical.tokens <= MAX_TOKENS);
-  assert.ok(Math.max(vertical.width, vertical.height) <= MAX_EDGE);
-  assert.ok(vertical.width > 1900); // still large: each frame about 200 px wide
+test("a row is shrunk to its share of the sheet's budget, and never enlarged", () => {
+  const share = SHEET_TOKENS / 10;
+  const vertical = fitSize(2709, 480, share); // one row of a vertical clip's sheet
+  assert.ok(vertical.tokens <= share);
+  assert.ok(vertical.width > 1900); // each frame still about 200 px wide
 
-  const horizontal = fitSize(4809, 1354); // top half of a horizontal clip's sheet
+  const horizontal = fitSize(4809, 270, share); // one row of a horizontal clip's sheet
   assert.equal(horizontal.width, MAX_EDGE);
-  assert.ok(horizontal.tokens <= MAX_TOKENS);
+  assert.ok(horizontal.tokens <= share);
 
+  // Ten rows never cost more than the old two bands did.
+  assert.ok(vertical.tokens * 10 <= SHEET_TOKENS);
+  assert.ok(horizontal.tokens * 10 <= SHEET_TOKENS);
+
+  // With no share given it is the single-picture limit, as before.
+  assert.ok(fitSize(2709, 2404).tokens <= MAX_TOKENS);
   assert.deepEqual(fitSize(800, 600), { width: 800, height: 600, tokens: 29 * 22 });
 });
