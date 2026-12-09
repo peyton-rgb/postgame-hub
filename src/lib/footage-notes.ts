@@ -185,7 +185,31 @@ export type CleanNotes = {
   moments: CleanMoment[];
 };
 
-const text = (v: unknown, max: number): string => (typeof v === "string" ? v.trim().slice(0, max) : "");
+/**
+ * Where stray form markup starts in a string, or -1.
+ *
+ * Now and then the model fumbles the form and spills the next field into the
+ * one it is writing: a pilot summary ended '...at a Cane's stand.</summary>
+ * <parameter name="setting">football stadium field...'. Everything from the
+ * first such tag onward is not part of the sentence.
+ */
+const SPILL = /<\/[a-z_:]+>|<(?:parameter|invoke|function)\b[^>]*>?/i;
+export function spillIndex(s: string): number {
+  const m = SPILL.exec(s);
+  return m ? m.index : -1;
+}
+
+/** A field that spilled into another one ('<parameter name="setting">indoor gym'), recovered. */
+export function spilled(s: string, field: string): string {
+  const m = new RegExp(`<parameter name="${field}">([^<]*)`, "i").exec(s);
+  return m ? m[1].trim() : "";
+}
+
+const text = (v: unknown, max: number): string => {
+  if (typeof v !== "string") return "";
+  const cut = spillIndex(v);
+  return (cut < 0 ? v : v.slice(0, cut)).trim().slice(0, max);
+};
 
 const list = (v: unknown, maxItems: number, maxLen: number): string[] => {
   if (!Array.isArray(v)) return [];
@@ -239,7 +263,7 @@ export function cleanNotes(raw: unknown, frames: number): CleanNotes | null {
   return {
     summary,
     kind,
-    setting: text(r.setting, 200) || null,
+    setting: text(r.setting, 200) || text(spilled(typeof r.summary === "string" ? r.summary : "", "setting"), 200) || null,
     people_count: people,
     shot_types: list(r.shot_types, 12, 40),
     visible_brands: list(r.visible_brands, 12, 60),
@@ -275,8 +299,10 @@ export const NOTES_SYSTEM = `You are cataloguing video footage for Postgame, a s
 
 Rules:
 - Describe only what you can see in the frames. Never guess.
-- Never guess who someone is and never name a person from how they look. Describe people by what they wear and do (for example "player in a red number 12 jersey"). Words printed on screen are different: a caption, lower third, sign or jersey name may be copied exactly as written into text_on_screen.
-- List a brand only when its logo or name is readable in a frame. Do not compare an object to a brand that is not readable on it.
+- Never guess who someone is and never name a person from how they look. Describe people by what they wear and do (for example "player in a red number 12 jersey").
+- Words printed on screen are different: copy a caption, lower third, sign or jersey name exactly as written into text_on_screen. In a moment, a printed name may appear only as a quotation of that text, for the frames where it is visible: write 'man in a white cap, caption reads "Sam Lee"', not 'Sam Lee smiles'. Never use a name as the subject of a sentence.
+- Never carry a name to frames where it is not printed. Someone who resembles an earlier captioned person is described by appearance only: similar clothes are not proof it is the same person.
+- List a brand only when you can actually read its logo or name in a frame. If you are not sure, leave it out. Do not compare an object to a brand that is not readable on it.
 - "raw" means untouched camera footage: one continuous shot or a few takes, no graphics. "edit" means a finished or partly finished cut: several different scenes, titles, logos or end cards. "graphic" means a title card, animation or screen recording with no live footage.
 - A moment is a stretch of frames showing the same thing. Give each one its first and last frame number. Cover the whole clip. A single continuous shot is one moment.
 - Write at most ${MAX_MOMENTS} moments. In a fast-cut edit, group neighbouring shots into sections rather than listing every cut.
