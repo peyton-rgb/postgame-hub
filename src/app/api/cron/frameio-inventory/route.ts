@@ -60,6 +60,35 @@ async function authorized(req: Request): Promise<boolean> {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+const JOB = "frameio_inventory";
+
+// Remember how the last run went, so a failure is visible in footage_jobs
+// without anyone having to open this address to find out.
+async function noteJob(supabase: SupabaseClient, error: string | null) {
+  const now = new Date().toISOString();
+  await supabase
+    .from("footage_jobs")
+    .update(error ? { last_run_at: now, last_error: error.slice(0, 500), last_error_at: now } : { last_run_at: now, last_ok_at: now })
+    .eq("job", JOB);
+}
+
+// Adobe lets the saved Frame.io login lapse after about two quiet weeks, and
+// the Hub only renews it when something uses Frame.io. So when there is no
+// crawling to do, renew it once a day anyway. (This is what broke the first
+// test run on 8 Dec 2026: the login had last been used on 19 Nov.)
+const RENEW_AFTER_MS = 20 * 60 * 60 * 1000;
+async function keepLoginAlive(supabase: SupabaseClient) {
+  const { data: conn } = await supabase.from("frameio_connection").select("updated_at").eq("id", 1).maybeSingle();
+  const last = conn?.updated_at ? new Date(conn.updated_at as string).getTime() : 0;
+  if (!conn || Date.now() - last < RENEW_AFTER_MS) return;
+  try {
+    await getFrameioAccessToken(supabase); // renews because the hourly token has expired
+    await noteJob(supabase, null);
+  } catch (e) {
+    await noteJob(supabase, `Frame.io login could not be renewed: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
 type ApiResult<T> = { ok: true; body: T } | { ok: false; status: number; detail: string };
 
 async function frameioCall<T>(token: string, path: string): Promise<ApiResult<T>> {
@@ -171,7 +200,10 @@ export async function GET(req: Request) {
         .from("frameio_inventory_folders")
         .select("*", { count: "exact", head: true })
         .eq("status", "pending");
-      if (!count) return NextResponse.json({ ok: true, idle: true, ...(await progress(supabase)) });
+      if (!count) {
+        await keepLoginAlive(supabase);
+        return NextResponse.json({ ok: true, idle: true, ...(await progress(supabase)) });
+      }
     }
 
     let token = await getFrameioAccessToken(supabase);
@@ -275,6 +307,7 @@ export async function GET(req: Request) {
       }
     }
 
+    await noteJob(supabase, stopped === "Frame.io rate limit" ? stopped : null);
     return NextResponse.json({
       ok: true,
       frameio_calls: calls,
@@ -284,6 +317,8 @@ export async function GET(req: Request) {
       ...(await progress(supabase)),
     });
   } catch (e) {
-    return NextResponse.json({ ok: false, error: e instanceof Error ? e.message : "Unknown error" }, { status: 500 });
+    const message = e instanceof Error ? e.message : "Unknown error";
+    await noteJob(supabase, message).catch(() => {});
+    return NextResponse.json({ ok: false, error: message }, { status: 500 });
   }
 }
