@@ -40,10 +40,14 @@ export const MODEL_RATES: Record<string, ModelRate> = {
   "claude-opus-4-8": { input: 5, output: 25 },
 
   // Sonnet. Note the two generations are NOT the same price.
+  "claude-sonnet-5-5": { input: 2, output: 10 },
   "claude-sonnet-5": { input: 2, output: 10 },
   "claude-sonnet-4-6": { input: 3, output: 15 },
   "claude-sonnet-4-20250514": { input: 3, output: 15 },
 
+  // Haiku 5.5 is priced by prompt size; these are the rates for prompts up to
+  // 100K tokens, which is every call this repo makes with it (footage notes).
+  "claude-haiku-5-5": { input: 0.1, output: 0.5 },
   "claude-haiku-4-5": { input: 1, output: 5 },
 };
 
