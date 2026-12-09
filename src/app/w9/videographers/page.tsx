@@ -1,6 +1,6 @@
 // src/app/w9/videographers/page.tsx — public videographer W-9 page.
-// Uploads go to /api/w9 → the yearly "<year> W-9s" folders and the
-// "Videographers <year>" tab of the W-9 Submissions Log.
+// Uploads go to /api/w9 → Drive "W9 / <year> W-9s / <year> Videographer
+// W-9s" and the "Videographers <year>" tab of the W-9 Submissions Log.
 
 import type { Metadata } from "next";
 import W9Page from "../W9Page";

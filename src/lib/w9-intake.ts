@@ -53,23 +53,10 @@ export interface W9AudienceConfig {
   /** Supabase table the submission row is written to. */
   table: "videographer_w9_submissions" | "athlete_w9_submissions";
   /**
-   * Env var holding the Drive folder the per-year folders sit under. Held in
-   * an env var rather than the year folder itself so January needs no code
-   * change: ensureFolder finds-or-creates the new year's folder underneath it.
-   *
-   * Vercel note: adding a variable does not trigger a redeploy on its own. It
-   * has to be added AND the project redeployed, or the route 500s on first use.
+   * This audience's subfolder inside the shared "<year> W-9s" folder, e.g.
+   * "2026 Athlete W-9s". Every W-9 lands in W9 / <year> W-9s / <this>.
    */
-  parentFolderEnv: "W9_DRIVE_PARENT_FOLDER_ID" | "W9_ATHLETE_DRIVE_FOLDER_ID";
-  /**
-   * Folder ID used when the env var isn't set. A Drive folder ID is an
-   * address, not a secret, and the parent folder doesn't change year to year,
-   * so a default here means the route works without a Vercel setting; the env
-   * var still wins if the folder is ever moved.
-   */
-  defaultParentFolderId?: string;
-  /** Name of the per-year Drive folder, e.g. "2026 W-9s". */
-  yearFolderName: (taxYear: number) => string;
+  audienceFolderName: (taxYear: number) => string;
   /** Tab of the W-9 Submissions Log this audience logs to, e.g. "Athletes 2026". */
   sheetTab: (taxYear: number) => string;
   /**
@@ -80,27 +67,24 @@ export interface W9AudienceConfig {
   legacySheetTab?: (taxYear: number) => string;
 }
 
-/** Videographers: "W9 / <year> W-9s", tab "Videographers <year>". The tab was
- *  plain "<year>" until athletes got their own tab in Dec 2026. */
+/** Videographers: "W9 / <year> W-9s / <year> Videographer W-9s", tab
+ *  "Videographers <year>". The tab was plain "<year>" until athletes got their
+ *  own tab in Dec 2026. */
 export const VIDEOGRAPHER_W9: W9AudienceConfig = {
   key: "videographer",
   logTag: "[w9]",
   table: "videographer_w9_submissions",
-  parentFolderEnv: "W9_DRIVE_PARENT_FOLDER_ID",
-  yearFolderName: (y) => `${y} W-9s`,
+  audienceFolderName: (y) => `${y} Videographer W-9s`,
   sheetTab: (y) => `Videographers ${y}`,
   legacySheetTab: (y) => String(y),
 };
 
-/** Athletes: "W9 / Athlete W-9s / <year> Athlete W-9s", tab "Athletes <year>". */
+/** Athletes: "W9 / <year> W-9s / <year> Athlete W-9s", tab "Athletes <year>". */
 export const ATHLETE_W9: W9AudienceConfig = {
   key: "athlete",
   logTag: "[w9-athlete]",
   table: "athlete_w9_submissions",
-  parentFolderEnv: "W9_ATHLETE_DRIVE_FOLDER_ID",
-  // Shared drive: W9 / Athlete W-9s (created 2026-12-09).
-  defaultParentFolderId: "1VVLZ4mS-S2nBcrLW1yKc2RXmBT5iW7cm",
-  yearFolderName: (y) => `${y} Athlete W-9s`,
+  audienceFolderName: (y) => `${y} Athlete W-9s`,
   sheetTab: (y) => `Athletes ${y}`,
 };
 
@@ -375,7 +359,7 @@ export async function handleW9Submission(
       const drive = getDriveClient();
       // The pointer is client-supplied, so confirm it is a real file that
       // actually sits in this year's W-9 folder before trusting it into a row.
-      const { id: yearFolderId } = await ensureFolder(cfg.yearFolderName(taxYear), parentFolderId(cfg));
+      const uploadFolderId = await w9UploadFolder(cfg, taxYear);
       let meta;
       try {
         meta = await drive.files.get({
@@ -386,7 +370,7 @@ export async function handleW9Submission(
       } catch {
         throw new SubmitError("We couldn't find that upload. Please start again.", 404);
       }
-      if (!meta.data.parents?.includes(yearFolderId)) {
+      if (!meta.data.parents?.includes(uploadFolderId)) {
         throw new SubmitError("We couldn't find that upload. Please start again.", 404);
       }
 
@@ -412,9 +396,9 @@ export async function handleW9Submission(
     // ── Normal path: validate the bytes, then Drive, then the row.
     const { buffer, size } = await readPdf(form);
 
-    const { id: yearFolderId } = await ensureFolder(cfg.yearFolderName(taxYear), parentFolderId(cfg));
+    const uploadFolderId = await w9UploadFolder(cfg, taxYear);
     const desired = derivedFileName(payee.business_name, payee.first_name, payee.last_name);
-    const fileName = freeName(desired, await takenNames(yearFolderId));
+    const fileName = freeName(desired, await takenNames(uploadFolderId));
 
     const drive = getDriveClient();
     // The W-9 folders live on a SHARED drive, so supportsAllDrives is required
@@ -424,7 +408,7 @@ export async function handleW9Submission(
       requestBody: {
         name: fileName,
         mimeType: "application/pdf",
-        parents: [yearFolderId],
+        parents: [uploadFolderId],
       },
       media: { mimeType: "application/pdf", body: Readable.from(buffer) },
       fields: "id, name, webViewLink",
@@ -477,15 +461,33 @@ export async function handleW9Submission(
   }
 }
 
-/** The Drive folder this audience's per-year folders sit under. */
-function parentFolderId(cfg: W9AudienceConfig): string {
-  const id = process.env[cfg.parentFolderEnv] || cfg.defaultParentFolderId;
+/**
+ * The shared "W9" folder in Drive — parent of the per-year "<year> W-9s"
+ * folders. Held in an env var rather than the year folder itself so January
+ * needs no code change.
+ *
+ * Vercel note: adding this variable does not trigger a redeploy on its own. It
+ * has to be added AND the project redeployed, or the route 500s on first use.
+ */
+function parentFolderId(): string {
+  const id = process.env.W9_DRIVE_PARENT_FOLDER_ID;
   if (!id) {
     throw new SubmitError(
       "W-9 uploads aren't configured yet. Please let your Postgame contact know.",
       500
     );
   }
+  return id;
+}
+
+/**
+ * Where this audience's W-9 goes: W9 / <year> W-9s / <year> <Audience> W-9s.
+ * Both levels are find-or-create, so the first W-9 of a new year builds the
+ * year folder and its subfolder with no manual setup.
+ */
+async function w9UploadFolder(cfg: W9AudienceConfig, taxYear: number): Promise<string> {
+  const { id: yearFolderId } = await ensureFolder(`${taxYear} W-9s`, parentFolderId());
+  const { id } = await ensureFolder(cfg.audienceFolderName(taxYear), yearFolderId);
   return id;
 }
 
