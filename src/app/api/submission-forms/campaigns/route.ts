@@ -3,11 +3,12 @@
 // Staff-only. Campaign picker for "New submission form" — active
 // campaigns only, grouped by brand.
 //
-// "Active" is ColdFusion's answer, not ours: admin_campaigns.status =
-// 'Active', joined to campaign_recaps on admin_campaign_id. That column is
-// text on the recap side and integer on the admin side, so the ids are
-// compared as strings. 57 of 605 admin campaigns are Active, landing on 57
-// recaps across 16 brands — small enough that there is no pagination here.
+// "Active" is still the admin's answer, read from campaign_recaps.admin_is_active,
+// which the nightly admin_sync refreshes from the live admin API. This used to
+// read the admin_campaigns mirror table instead, but that table stopped syncing
+// on 2026-08-11 (nothing newer than admin campaign 1004), so every campaign
+// created since then was missing from this picker. 70 active recaps on
+// 2026-12-09 — still small enough that there is no pagination here.
 //
 // Still FLAG-ONLY on folders: we surface driveFolderId / hasBrandFolder so the
 // picker can show what will happen, we do NOT create anything (no Drive writes
@@ -26,13 +27,6 @@ export async function GET() {
 
   const svc = createServiceSupabase();
 
-  // ColdFusion is the source of truth for "still running". admin_id is an
-  // integer here and text on campaign_recaps — compare as strings, never
-  // assume the types line up.
-  const { data: adminRows } = await svc.from("admin_campaigns").select("admin_id").eq("status", "Active");
-  const activeAdminIds = [...new Set((adminRows ?? []).map((a) => String(a.admin_id)))];
-  if (!activeAdminIds.length) return NextResponse.json({ brands: [] });
-
   const { data: recaps } = await svc
     .from("campaign_recaps")
     // Logo and folder state come from the linked brand, not
@@ -42,7 +36,7 @@ export async function GET() {
     .select(
       "id, name, admin_campaign_id, drive_folder_id, brief_url, admin_created_on, brand:brands!campaigns_brand_id_fkey(id, name, logo_light_url, logo_primary_url, drive_parent_folder_id)"
     )
-    .in("admin_campaign_id", activeAdminIds);
+    .eq("admin_is_active", true);
 
   const { data: links } = await svc.from("submission_links").select("campaign_id").eq("active", true);
   const withActiveLink = new Set((links ?? []).map((l) => l.campaign_id));

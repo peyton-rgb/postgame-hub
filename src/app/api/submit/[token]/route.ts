@@ -34,9 +34,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { Readable } from "stream";
 import { createServiceSupabase } from "@/lib/supabase";
-import { getDriveClient, ensureFolder } from "@/lib/google-drive";
+import { getDriveClient, ensureFolder, createFolder } from "@/lib/google-drive";
 import { getGoogleAuth } from "@/lib/google-auth";
 import { upsertTrackerAthlete } from "@/lib/tracker-sheet";
+import { linkAthleteInInternalSheet } from "@/lib/internal-sheet-link";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -103,6 +104,62 @@ function cleanNamePart(s: string): string {
 function athleteFolderName(first: string, last: string): string {
   const full = `${titleCase(cleanNamePart(first))} ${titleCase(cleanNamePart(last))}`.trim();
   return `${full || "Athlete"}'s Content`;
+}
+
+/** "Peyton Jula" — the bare-name folder staff create by hand. */
+function athleteBareName(first: string, last: string): string {
+  return `${titleCase(cleanNamePart(first))} ${titleCase(cleanNamePart(last))}`.trim();
+}
+
+/**
+ * The athlete's folder: inside the campaign's own content folder when one is
+ * recorded (drive_content_folder_id), else inside a "Content" folder under the
+ * campaign folder. Reuses an existing "Name's Content" OR a hand-made "Name"
+ * folder before creating anything, so a submission never duplicates a folder
+ * staff already set up. Deterministic, so init and finalize land on the same id.
+ */
+async function resolveAthleteFolder(
+  campaign: { drive_folder_id: string; drive_content_folder_id: string | null },
+  first: string,
+  last: string
+): Promise<{ id: string; created: boolean }> {
+  const contentId =
+    campaign.drive_content_folder_id ?? (await ensureFolder("Content", campaign.drive_folder_id)).id;
+  const label = athleteFolderName(first, last);
+  const bare = athleteBareName(first, last);
+  // Compare ignoring capitals and spacing: staff type "KJ Lacey", the
+  // title-casing above produces "Kj Lacey" — same athlete, same folder.
+  const key = (n: string) => n.trim().toLowerCase().replace(/\s+/g, " ");
+  const wanted = [key(label), ...(bare ? [key(bare)] : [])];
+  const existing = await listChildFolders(contentId);
+  for (const w of wanted) {
+    const hit = existing.find((f) => key(f.name) === w);
+    if (hit) return { id: hit.id, created: false };
+  }
+  return { id: await createFolder(label, contentId), created: true };
+}
+
+/** Every (non-trashed) folder directly inside `parentId`, oldest first so the
+ *  same folder wins every time if two ever share a name. */
+async function listChildFolders(parentId: string): Promise<Array<{ id: string; name: string }>> {
+  const drive = getDriveClient();
+  const out: Array<{ id: string; name: string }> = [];
+  let pageToken: string | undefined;
+  do {
+    const res = await drive.files.list({
+      q: `'${parentId}' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false`,
+      supportsAllDrives: true,
+      includeItemsFromAllDrives: true,
+      corpora: "allDrives",
+      fields: "nextPageToken, files(id, name)",
+      orderBy: "createdTime",
+      pageSize: 1000,
+      pageToken,
+    });
+    for (const f of res.data.files ?? []) if (f.id && f.name) out.push({ id: f.id, name: f.name });
+    pageToken = res.data.nextPageToken ?? undefined;
+  } while (pageToken);
+  return out;
 }
 
 function escapeRegExp(s: string): string {
@@ -186,10 +243,12 @@ type Campaign = {
   id: string;
   name: string | null;
   drive_folder_id: string | null;
+  drive_content_folder_id: string | null;
   brand_id: string | null;
   brand: string | null;
   manager_email: string | null;
   tracker_sheet_id: string | null;
+  tracker_internal_sheet_id: string | null;
 };
 
 /** What reading the campaign behind a link produced. Three outcomes, not two.
@@ -212,7 +271,7 @@ async function loadCampaign(campaignId: string): Promise<CampaignLoad> {
   // the very distinction this function exists to draw.
   const { data, error } = await supabase
     .from("campaign_recaps")
-    .select("id, name, drive_folder_id, brand_id, client_name, manager_email, tracker_sheet_id")
+    .select("id, name, drive_folder_id, drive_content_folder_id, brand_id, client_name, manager_email, tracker_sheet_id, tracker_internal_sheet_id")
     .eq("id", campaignId)
     .maybeSingle();
 
@@ -226,10 +285,12 @@ async function loadCampaign(campaignId: string): Promise<CampaignLoad> {
     id: string;
     name: string | null;
     drive_folder_id: string | null;
+    drive_content_folder_id: string | null;
     brand_id: string | null;
     client_name: string | null;
     manager_email: string | null;
     tracker_sheet_id: string | null;
+    tracker_internal_sheet_id: string | null;
   };
   return {
     ok: true,
@@ -237,6 +298,7 @@ async function loadCampaign(campaignId: string): Promise<CampaignLoad> {
       id: row.id,
       name: row.name,
       drive_folder_id: row.drive_folder_id,
+      drive_content_folder_id: row.drive_content_folder_id,
       brand_id: row.brand_id,
       // brand_id is nullable at the DB level (0 null across 611 recaps today, but
       // nothing enforces it), so this fallback is dormant rather than dead.
@@ -246,6 +308,7 @@ async function loadCampaign(campaignId: string): Promise<CampaignLoad> {
                               // Free text — never use as a brand identifier.
       manager_email: row.manager_email,
       tracker_sheet_id: row.tracker_sheet_id,
+      tracker_internal_sheet_id: row.tracker_internal_sheet_id,
     },
   };
 }
@@ -528,11 +591,13 @@ async function handleInit(req: NextRequest, link: SubmissionLink, who: Submitter
     );
   }
 
-  // Content / Lastname_Firstname — both find-or-create so a repeat
-  // submission merges into the existing folder instead of duplicating it.
-  const content = await ensureFolder("Content", campaign.drive_folder_id);
-  const folderLabel = athleteFolderName(who.first, who.last);
-  const athlete = await ensureFolder(folderLabel, content.id);
+  // Find-or-create so a repeat submission (or a folder staff already made by
+  // hand) merges into the existing folder instead of duplicating it.
+  const athlete = await resolveAthleteFolder(
+    { drive_folder_id: campaign.drive_folder_id, drive_content_folder_id: campaign.drive_content_folder_id },
+    who.first,
+    who.last
+  );
 
   const fileBase = `${fileNamePart(who.first)}_${fileNamePart(who.last)}`;
   let index = await nextFileIndex(athlete.id, fileBase);
@@ -581,9 +646,11 @@ async function handleFinalize(req: NextRequest, link: SubmissionLink, who: Submi
   // Recompute the athlete folder id (idempotent) so we can prove the
   // uploaded file really landed there — this endpoint is public, so we
   // never trust a caller-supplied folder/parent.
-  const content = await ensureFolder("Content", campaign.drive_folder_id);
-  const folderLabel = athleteFolderName(who.first, who.last);
-  const athlete = await ensureFolder(folderLabel, content.id);
+  const athlete = await resolveAthleteFolder(
+    { drive_folder_id: campaign.drive_folder_id, drive_content_folder_id: campaign.drive_content_folder_id },
+    who.first,
+    who.last
+  );
 
   // Best-effort: give this athlete a tracker row on their first submission.
   // Never lets a Sheets hiccup fail the upload — their file is already safe
@@ -600,6 +667,25 @@ async function handleFinalize(req: NextRequest, link: SubmissionLink, who: Submi
       });
     } catch (e) {
       console.error(`[submit] tracker row upsert failed for campaign ${campaign.id}:`, e);
+    }
+  }
+
+  // Best-effort: link the athlete's folder on their row of the campaign's
+  // INTERNAL sheet ("Content" column). Never adds rows, never overwrites a
+  // filled cell, never fails the upload.
+  if (campaign.tracker_internal_sheet_id) {
+    try {
+      const result = await linkAthleteInInternalSheet({
+        sheetId: campaign.tracker_internal_sheet_id,
+        igHandle: who.ig,
+        firstName: who.first,
+        folderId: athlete.id,
+      });
+      if (result.kind === "skip" && result.reason !== "already_filled") {
+        console.warn(`[submit] internal sheet link skipped for campaign ${campaign.id} (@${who.ig}): ${result.reason}`);
+      }
+    } catch (e) {
+      console.error(`[submit] internal sheet link failed for campaign ${campaign.id}:`, e);
     }
   }
 
