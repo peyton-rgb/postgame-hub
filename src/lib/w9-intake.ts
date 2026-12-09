@@ -61,6 +61,13 @@ export interface W9AudienceConfig {
    * has to be added AND the project redeployed, or the route 500s on first use.
    */
   parentFolderEnv: "W9_DRIVE_PARENT_FOLDER_ID" | "W9_ATHLETE_DRIVE_FOLDER_ID";
+  /**
+   * Folder ID used when the env var isn't set. A Drive folder ID is an
+   * address, not a secret, and the parent folder doesn't change year to year,
+   * so a default here means the route works without a Vercel setting; the env
+   * var still wins if the folder is ever moved.
+   */
+  defaultParentFolderId?: string;
   /** Name of the per-year Drive folder, e.g. "2026 W-9s". */
   yearFolderName: (taxYear: number) => string;
   /** Tab of the W-9 Submissions Log this audience logs to, e.g. "Athletes 2026". */
@@ -91,6 +98,8 @@ export const ATHLETE_W9: W9AudienceConfig = {
   logTag: "[w9-athlete]",
   table: "athlete_w9_submissions",
   parentFolderEnv: "W9_ATHLETE_DRIVE_FOLDER_ID",
+  // Shared drive: W9 / Athlete W-9s (created 2026-12-09).
+  defaultParentFolderId: "1VVLZ4mS-S2nBcrLW1yKc2RXmBT5iW7cm",
   yearFolderName: (y) => `${y} Athlete W-9s`,
   sheetTab: (y) => `Athletes ${y}`,
 };
@@ -470,7 +479,7 @@ export async function handleW9Submission(
 
 /** The Drive folder this audience's per-year folders sit under. */
 function parentFolderId(cfg: W9AudienceConfig): string {
-  const id = process.env[cfg.parentFolderEnv];
+  const id = process.env[cfg.parentFolderEnv] || cfg.defaultParentFolderId;
   if (!id) {
     throw new SubmitError(
       "W-9 uploads aren't configured yet. Please let your Postgame contact know.",
