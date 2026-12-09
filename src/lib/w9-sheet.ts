@@ -1,16 +1,19 @@
 // src/lib/w9-sheet.ts
 // ─────────────────────────────────────────────────────────────
-// Mirrors every videographer W-9 submission (POST /api/w9) into the
-// "W-9 Submissions Log" Google Sheet, which sits in Drive next to the
-// per-year "<year> W-9s" folders.
+// Mirrors every W-9 submission (POST /api/w9 for videographers, POST
+// /api/w9/athletes for athletes) into the "W-9 Submissions Log" Google Sheet,
+// which sits in Drive next to the per-year "<year> W-9s" folders.
 //
 // The sheet is a convenience view, NOT the record. The PDF in Drive and the
 // videographer_w9_submissions row are the record. So /api/w9 calls this LAST,
 // and a failure here is logged and swallowed — a videographer must never be
 // told their W-9 failed because a spreadsheet hiccuped.
 //
-// One tab per tax year ("2026", "2027", …) to match the yearly Drive folders.
-// The first submission of a new year creates that year's tab with headers.
+// One tab per audience per tax year ("Videographers 2026", "Athletes 2026",
+// "Videographers 2027", …) to match the yearly Drive folders. The first
+// submission of a new year creates that year's tab with headers. Videographer
+// tabs were plain "2026" until Dec 2026; the first write after the rename
+// renames the old tab in place (see ensureTab) instead of starting a new one.
 //
 // Column layout — must match the tabs already in the sheet (2026 was
 // backfilled by hand on 2026-11-02 in exactly this shape):
@@ -47,6 +50,10 @@ export const W9_SHEET_HEADERS = [
 ] as const;
 
 export interface W9SheetRowInput {
+  /** Tab to append to, e.g. "Athletes 2026". */
+  tab: string;
+  /** Older name for the same tab; renamed to `tab` if `tab` doesn't exist yet. */
+  legacyTab?: string;
   taxYear: number;
   submittedAt: Date;
   businessName: string | null;
@@ -62,7 +69,7 @@ export interface W9SheetRowInput {
   postalCode: string;
   driveFileId: string;
   fileName: string;
-  /** videographer_w9_submissions.id */
+  /** id of the row in the audience's submissions table */
   recordId: string;
 }
 
@@ -138,21 +145,45 @@ export function buildW9Row(input: W9SheetRowInput): string[] {
 // ── Sheet access ──────────────────────────────────────────────
 
 /**
- * Make sure the tab for this tax year exists. On the first W-9 of a new
- * year it adds the tab, writes the header row, bolds it and freezes it, so
- * January needs no manual setup — the same idea as the yearly Drive folder.
+ * Make sure the tab exists. On the first W-9 of a new year it adds the tab,
+ * writes the header row, bolds it and freezes it, so January needs no manual
+ * setup — the same idea as the yearly Drive folder.
+ *
+ * If the tab is missing but `legacyTitle` exists, the legacy tab is renamed
+ * instead — its rows are the same audience's, just under the old name.
  */
-async function ensureYearTab(
+async function ensureTab(
   sheets: sheets_v4.Sheets,
   spreadsheetId: string,
-  title: string
+  title: string,
+  legacyTitle?: string
 ): Promise<void> {
   const meta = await sheets.spreadsheets.get({
     spreadsheetId,
-    fields: "sheets.properties.title",
+    fields: "sheets.properties(title,sheetId)",
   });
-  const exists = meta.data.sheets?.some((s) => s.properties?.title === title);
-  if (exists) return;
+  const tabs = meta.data.sheets ?? [];
+  if (tabs.some((s) => s.properties?.title === title)) return;
+
+  const legacy = legacyTitle
+    ? tabs.find((s) => s.properties?.title === legacyTitle)
+    : undefined;
+  if (legacy?.properties?.sheetId != null) {
+    await sheets.spreadsheets.batchUpdate({
+      spreadsheetId,
+      requestBody: {
+        requests: [
+          {
+            updateSheetProperties: {
+              properties: { sheetId: legacy.properties.sheetId, title },
+              fields: "title",
+            },
+          },
+        ],
+      },
+    });
+    return;
+  }
 
   const added = await sheets.spreadsheets.batchUpdate({
     spreadsheetId,
@@ -205,7 +236,7 @@ async function ensureYearTab(
 }
 
 /**
- * Add one W-9 submission to the bottom of its tax year's tab.
+ * Add one W-9 submission to the bottom of its tab.
  * Throws on failure — the caller decides that a failure is non-fatal.
  */
 export async function appendW9Row(input: W9SheetRowInput): Promise<void> {
@@ -215,8 +246,8 @@ export async function appendW9Row(input: W9SheetRowInput): Promise<void> {
   }
 
   const sheets = google.sheets({ version: "v4", auth: getGoogleAuth() });
-  const tab = String(input.taxYear);
-  await ensureYearTab(sheets, spreadsheetId, tab);
+  const tab = input.tab;
+  await ensureTab(sheets, spreadsheetId, tab, input.legacyTab);
 
   await sheets.spreadsheets.values.append({
     spreadsheetId,
