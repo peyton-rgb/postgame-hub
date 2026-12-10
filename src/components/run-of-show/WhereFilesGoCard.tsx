@@ -45,16 +45,64 @@ function FileRow({
   );
 }
 
+function UploadLinksRow({
+  videoUrl,
+  photosUrl,
+}: {
+  videoUrl: string | null;
+  photosUrl: string | null;
+}) {
+  const buttons = [
+    videoUrl && { href: videoUrl, label: "Upload Video →" },
+    photosUrl && { href: photosUrl, label: "Upload Photos →" },
+  ].filter(Boolean) as { href: string; label: string }[];
+  return (
+    <div className="px-5 py-4">
+      <div className="flex items-center gap-3.5">
+        <span className="flex-none w-12 h-12 rounded-xl border border-gray-200 bg-white flex items-center justify-center">
+          <Image src={FRAMEIO_ICON_SRC} alt="Frame.io" width={28} height={28} className="w-7 h-7 object-contain" />
+        </span>
+        <div className="min-w-0">
+          <div className="text-base font-black text-gray-900">Raw Footage → Frame.io</div>
+          <div className="text-[13px] text-gray-500 mt-0.5">
+            All raw video + photos. No login needed. Due within 48 hrs.
+          </div>
+        </div>
+      </div>
+      <div className={`mt-3 grid gap-2 ${buttons.length > 1 ? "grid-cols-2" : "grid-cols-1"}`}>
+        {buttons.map((b) => (
+          <a
+            key={b.href}
+            href={b.href}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="block w-full rounded-lg bg-[#D73F09] text-white text-sm font-bold text-center py-3"
+          >
+            {b.label}
+          </a>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function WhereFilesGoCard({
   driveUrl,
   frameioUrl,
+  videoUploadUrl = null,
+  photosUploadUrl = null,
   city,
 }: {
   driveUrl: string | null;
   frameioUrl: string | null;
+  // Frame.io upload links (no login). When either is set they replace the
+  // "Open Frame.io Folder" button.
+  videoUploadUrl?: string | null;
+  photosUploadUrl?: string | null;
   city: string;
 }) {
-  if (!driveUrl && !frameioUrl) return null;
+  const hasUploadLinks = Boolean(videoUploadUrl || photosUploadUrl);
+  if (!driveUrl && !frameioUrl && !hasUploadLinks) return null;
   return (
     <section
       aria-labelledby="ros-where-files-go-title"
@@ -79,7 +127,9 @@ export function WhereFilesGoCard({
             button={`Open ${city} Drive Folder →`}
           />
         )}
-        {frameioUrl && (
+        {hasUploadLinks ? (
+          <UploadLinksRow videoUrl={videoUploadUrl} photosUrl={photosUploadUrl} />
+        ) : frameioUrl && (
           <FileRow
             logoSrc={FRAMEIO_ICON_SRC}
             logoAlt="Frame.io"

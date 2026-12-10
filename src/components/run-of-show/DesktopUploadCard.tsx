@@ -358,3 +358,85 @@ export function FrameioUploadCard({
     </section>
   );
 }
+
+function UploadLinkButton({ href, title, detail }: { href: string; title: string; detail: string }) {
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="flex items-center justify-between gap-3 mt-2.5 px-4 py-[15px] rounded-[10px] bg-[#D73F09] text-white"
+    >
+      <span className="min-w-0">
+        <span className="block text-base font-extrabold">{title}</span>
+        <span className="block text-xs opacity-90 mt-0.5 break-words">{detail}</span>
+      </span>
+      <span aria-hidden="true" className="text-xl font-bold">
+        →
+      </span>
+    </a>
+  );
+}
+
+// Frame.io upload links: anyone with the link can upload into that one
+// folder without signing in or installing anything. Used instead of the
+// Frame.io Drive card when the shoot has upload links set.
+export function FrameioUploadLinksCard({
+  videoUrl,
+  photosUrl,
+  locationLabel,
+}: {
+  videoUrl: string | null;
+  photosUrl: string | null;
+  // e.g. "Nashville, TN"; empty falls back to generic wording.
+  locationLabel: string;
+}) {
+  const where = locationLabel ? `${locationLabel} · ` : "";
+  return (
+    <section
+      aria-labelledby="ros-frameio-links-title"
+      className="bg-white border border-gray-200 rounded-xl px-[17px] py-[18px] mb-10"
+    >
+      <h2 id="ros-frameio-links-title" className="text-xl font-bold text-gray-900">
+        Upload Your Footage
+      </h2>
+      <p className="text-sm text-gray-500 mt-[5px] mb-1">
+        Upload before you leave. No Frame.io login or app needed — just tap the right button.
+      </p>
+
+      {videoUrl && (
+        <UploadLinkButton href={videoUrl} title="Upload Video" detail={`${where}all raw video`} />
+      )}
+      {photosUrl && (
+        <UploadLinkButton href={photosUrl} title="Upload Photos" detail={`${where}all raw photos`} />
+      )}
+
+      <div className="mt-4 border border-gray-200 rounded-xl overflow-hidden">
+        <div className="px-[15px] py-3 border-b border-gray-200 bg-gray-50">
+          <h3 className="font-bold text-sm uppercase tracking-[1.5px] text-gray-900">
+            How to upload
+          </h3>
+        </div>
+        <ol className="divide-y divide-gray-100">
+          <UploadStep n={1}>
+            Tap <strong className="text-gray-900">Upload Video</strong> or{" "}
+            <strong className="text-gray-900">Upload Photos</strong> above
+            <UploadStepHint>Opens a Frame.io upload page for your city. No sign-in.</UploadStepHint>
+          </UploadStep>
+          <UploadStep n={2}>
+            Drag your files in, or tap <strong className="text-gray-900">Browse Files</strong>
+            <UploadStepHint>
+              The page title shows your city, so you know it&apos;s the right folder.
+            </UploadStepHint>
+          </UploadStep>
+          <UploadStep n={3}>
+            Keep the page open until every file says complete
+            <UploadStepHint>Closing the tab early stops the upload. Laptop on wifi works best.</UploadStepHint>
+          </UploadStep>
+        </ol>
+      </div>
+
+      <AllUploaded />
+    </section>
+  );
+}

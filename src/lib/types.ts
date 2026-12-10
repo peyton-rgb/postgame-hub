@@ -531,6 +531,11 @@ export interface RosShoot {
   type_label: string | null;
   content_folder_url: string | null;
   frameio_upload_url: string | null;
+  // Frame.io upload links (no login) for this stop's raw Photos and Video
+  // folders. When either is set, the run of show shows upload buttons
+  // instead of the Frame.io Drive sign-in steps.
+  frameio_photos_upload_url: string | null;
+  frameio_video_upload_url: string | null;
   // Older column, no longer read by the upload card.
   frameio_folder: string | null;
   // This stop's location folder inside the campaign's Frame.io project.

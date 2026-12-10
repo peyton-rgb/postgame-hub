@@ -6,7 +6,11 @@ import Image from "next/image";
 import type { RunOfShow, RosShoot, RosShotSection, RosTimelineItem, RosContact } from "@/lib/types";
 import { WhereFilesGoCard } from "@/components/run-of-show/WhereFilesGoCard";
 import { UploadBox, parseCrew } from "@/components/run-of-show/UploadBox";
-import { FrameioUploadCard, LucidLinkUploadCard } from "@/components/run-of-show/DesktopUploadCard";
+import {
+  FrameioUploadCard,
+  FrameioUploadLinksCard,
+  LucidLinkUploadCard,
+} from "@/components/run-of-show/DesktopUploadCard";
 
 const WEEKDAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
 const MONTHS = [
@@ -241,6 +245,10 @@ export function DynamicRunOfShowDetail({
   const lucidUploadLabel = ros.lucid_upload_label?.trim() || "";
   const showLucidLink = ros.upload_method === "lucidlink" && Boolean(lucidUploadLabel);
   const showFrameio = ros.upload_method === "frameio";
+  // Frame.io upload links (no login) win over the Frame.io Drive steps.
+  const videoUploadUrl = shoot.frameio_video_upload_url?.trim() || null;
+  const photosUploadUrl = shoot.frameio_photos_upload_url?.trim() || null;
+  const hasFrameioUploadLinks = Boolean(videoUploadUrl || photosUploadUrl);
 
   return (
     <div className="min-h-screen bg-[#f5f5f4] text-gray-900">
@@ -521,10 +529,12 @@ export function DynamicRunOfShowDetail({
 
         {/* Where Files Go — Drive (deliverables) and Frame.io (raw), with logos.
             Shown only on shoots that have both folder links. */}
-        {shoot.content_folder_url && shoot.frameio_upload_url && (
+        {shoot.content_folder_url && (shoot.frameio_upload_url || hasFrameioUploadLinks) && (
           <WhereFilesGoCard
             driveUrl={shoot.content_folder_url}
             frameioUrl={shoot.frameio_upload_url}
+            videoUploadUrl={videoUploadUrl}
+            photosUploadUrl={photosUploadUrl}
             city={shoot.city || ""}
           />
         )}
@@ -608,6 +618,12 @@ export function DynamicRunOfShowDetail({
             are switched on. */}
         {showLucidLink ? (
           <LucidLinkUploadCard browserUploadUrl={shoot.content_folder_url} />
+        ) : hasFrameioUploadLinks ? (
+          <FrameioUploadLinksCard
+            videoUrl={videoUploadUrl}
+            photosUrl={photosUploadUrl}
+            locationLabel={shoot.frameio_location_folder?.trim() || [shoot.city, shoot.state].filter(Boolean).join(", ")}
+          />
         ) : showFrameio ? (
           <FrameioUploadCard
             projectName={frameioProject}
