@@ -37,6 +37,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DeliverPost, DeliverView } from '@/lib/deliver-package';
 import { checkAdCode, checkPlatformLink, type CodePlatform, type Platform } from '@/lib/post-link';
+import { requirementsFor, stepDone, type PostRequirements, type StepId } from '@/lib/post-requirements';
 
 // --- walkthrough.json (public/posting/walkthroughs/<key>/) -----------------
 
@@ -258,7 +259,7 @@ function daysBetween(today: string, iso: string | null): number | null {
 
 // --- post facts ------------------------------------------------------------
 
-// Posted = all four places are in (the server sets status 'posted' then).
+// Posted = every place this post's campaign asks for is in (the server sets status 'posted' then).
 // An Instagram link alone is not Posted any more.
 const isPosted = (p: DeliverPost) => p.status === 'posted';
 const isFeed = (p: DeliverPost) => p.deliverableKey === 'feed';
@@ -557,14 +558,21 @@ function ticketDate(p: DeliverPost): string {
   return (p.dateLabel ?? 'Date coming soon').toUpperCase();
 }
 
-/** The four places this post goes, and whether each is already in. */
+/** The places this post goes (all four for Cane's), and whether each is already in. */
 function ticketPlatforms(p: DeliverPost): { name: string; done: boolean }[] {
-  return [
-    { name: isFeed(p) ? 'IG Feed' : 'IG Reel', done: !!p.links.instagram && !!p.codes?.instagram },
-    { name: 'Story Repost', done: !!p.storyScreenshot },
-    { name: 'TikTok', done: !!p.links.tiktok && !!p.codes?.tiktok },
-    { name: 'X', done: !!p.links.x },
-  ];
+  const req = p.req ?? requirementsFor(null);
+  const have = {
+    links: { instagram: !!p.links.instagram, tiktok: !!p.links.tiktok, x: !!p.links.x },
+    codes: { instagram: !!p.codes?.instagram, tiktok: !!p.codes?.tiktok },
+    story: !!p.storyScreenshot,
+  };
+  const NAME: Record<StepId, string> = {
+    instagram: isFeed(p) ? 'IG Feed' : 'IG Reel',
+    story: 'Story Repost',
+    tiktok: req.tiktokMode === 'repost' ? 'TikTok Repost' : 'TikTok',
+    x: 'X',
+  };
+  return req.steps.map((st) => ({ name: NAME[st], done: stepDone(req, st, have) }));
 }
 
 function Home({
@@ -1087,13 +1095,46 @@ function StoryUpload({
 // Instagram keeps today's taps word for word (walkthrough.json / fallback).
 // `who` is already HTML-escaped.
 
-function storyTaps(feed: boolean, who: string): string[] {
+function storyTaps(feed: boolean, who: string, link: string | null = null, adText = false): string[] {
   return [
     feed ? 'Open the post you just put up.' : 'Open the Reel you just posted.',
     'Tap the <b>paper-plane</b> icon → <b>Add to story</b>.',
     `Add a <b>mention</b> sticker → <b>@${who}</b>.`,
+    ...(link ? [`Add a <b>link</b> sticker → paste <b>${esc(link)}</b>.`] : []),
+    // No paid-partnership label on a collab post, so the Story says #ad itself.
+    ...(adText ? ['Add <b>#ad</b> as text, big enough to read.'] : []),
     'Tap <b>Your story</b>.',
     'Open your Story and take a screenshot of it.',
+  ];
+}
+
+// Collab campaigns: the brand is invited as a collaborator on the post itself,
+// so it shows on the brand's profile too. `who` is already HTML-escaped.
+function collabTaps(feed: boolean, who: string): string[] {
+  return feed
+    ? [
+        'Tap <b>+</b> → <b>Post</b>.',
+        'Tap <b>Select multiple</b>, then tap your photos <b>in the order shown above</b>.',
+        'Tap <b>Next</b>, then paste your caption.',
+        `Tap <b>Tag people</b> → <b>Invite collaborator</b> → add <b>${who}</b>.`,
+        'Tap <b>Share</b>. The collab shows once the brand accepts.',
+      ]
+    : [
+        'Tap <b>+</b> → <b>Reel</b> → pick the video → <b>Next</b>.',
+        'Tap <b>Edit cover</b> → <b>Add from camera roll</b> → pick the cover photo.',
+        'Paste your caption.',
+        `Tap <b>Tag people</b> → <b>Invite collaborator</b> → add <b>${who}</b>.`,
+        'Tap <b>Share</b>. The collab shows once the brand accepts.',
+      ];
+}
+
+// Repost campaigns: the brand posts the video on its own TikTok and tags the
+// athlete; the athlete reposts it the same day.
+function tiktokRepostTaps(who: string): string[] {
+  return [
+    `Wait for <b>@${who}</b> to post your video on TikTok and tag you. You'll get a notification.`,
+    'Open their post the <b>same day</b> it goes up.',
+    'Tap the <b>Share</b> arrow → <b>Repost</b>.',
   ];
 }
 
@@ -1216,7 +1257,11 @@ function PostScreen({
 
   const who = tagHtml ?? esc(brand);
   const igKey = feed ? 'instagram_feed' : 'instagram_reel';
-  const igTaps = (walk?.quick_steps?.[igKey] ?? fallbackQuickSteps(igKey, who)).map(personalise);
+  // A collab post has its own taps: the Cane's walkthrough shows the
+  // paid-partnership label instead of the collaborator invite.
+  const igTaps = (post.req ?? requirementsFor(null)).collab
+    ? collabTaps(feed, who)
+    : (walk?.quick_steps?.[igKey] ?? fallbackQuickSteps(igKey, who)).map(personalise);
   const shots = walk && walk.platform === igKey ? walk : null;
   const walkVideo = shots?.video && VIDEO_FILE.test(shots.video) ? `${walkBase}/${shots.video}` : null;
   const walkPoster = shots?.poster && VIDEO_FILE.test(shots.poster) ? `${walkBase}/${shots.poster}` : undefined;
@@ -1227,46 +1272,71 @@ function PostScreen({
   const links = post.links ?? {};
   const codes = post.codes ?? {};
   const story = post.storyScreenshot?.url;
-  // Instagram and TikTok are done only once the link AND its ad code are in.
-  const igDone = !!links.instagram && !!codes.instagram;
-  const ttDone = !!links.tiktok && !!codes.tiktok;
-  const fourIn = igDone && !!story && ttDone && !!links.x;
-  const posted = post.status === 'posted' || fourIn;
+  // Which steps this post's campaign asks for (post-requirements.ts). Cane's
+  // posts ask for all four, with ad codes; others ask for fewer.
+  const req: PostRequirements = post.req ?? requirementsFor(null);
+  const progress = (l: DeliverPost['links'], c: DeliverPost['codes'], s: boolean) => ({
+    links: { instagram: !!l.instagram, tiktok: !!l.tiktok, x: !!l.x },
+    codes: { instagram: !!c.instagram, tiktok: !!c.tiktok },
+    story: s,
+  });
+  const have = progress(links, codes, !!story);
+  // Instagram and TikTok are done once the link — and its code, where the
+  // campaign asks for one — are in.
+  const igDone = stepDone(req, 'instagram', have);
+  const ttDone = stepDone(req, 'tiktok', have);
+  // Screens are numbered by slot: 0 grab, 1 Instagram, 2 Story, 3 TikTok, 4 X.
+  // `active` is the slots this post actually has, in order.
+  const SLOT_OF: Record<StepId, number> = { instagram: 1, story: 2, tiktok: 3, x: 4 };
+  const active = [0, ...req.steps.map((st) => SLOT_OF[st])];
+  const allIn = req.steps.every((st) => stepDone(req, st, have));
+  const posted = post.status === 'posted' || allIn;
   const igName = feed ? 'IG Feed' : 'IG Reel';
-  const NAMES = ['Grab your post', igName, 'Story Repost', 'TikTok', 'X'];
+  const NAMES = ['Grab your post', igName, 'Story Repost', req.tiktokMode === 'repost' ? 'TikTok Repost' : 'TikTok', 'X'];
   const SUBS = [
     feed ? 'Photos + caption' : 'Video + cover + caption',
-    'Post + paste link + ad code',
+    req.collab ? 'Post as a collab + paste link' : req.codes.instagram ? 'Post + paste link + ad code' : 'Post + paste link',
     'Share + screenshot',
-    'Post + paste link + Spark code',
+    req.tiktokMode === 'repost'
+      ? 'Repost + paste link'
+      : req.codes.tiktok
+        ? 'Post + paste link + Spark code'
+        : 'Post + paste link',
     'Post + paste link',
   ];
   const sDone = [(ticks[0] && ticks[1]) || posted, igDone, !!story, ttDone, !!links.x];
   const sLocked = [false, undated, undated, undated, undated];
-  const current = sDone.findIndex((d, i) => !d && !sLocked[i]);
-  const STEPS = NAMES.length;
+  const current = active.find((i) => !sDone[i] && !sLocked[i]) ?? -1;
+  const STEPS = active.length;
+  /** 1-based position of a slot among this post's steps. */
+  const stepNo = (i: number) => active.indexOf(i) + 1;
 
   // 'auto' follows the first step still to do (ticks load after mount).
   const [sel, setSel] = useState<number | null | 'auto'>('auto');
   useEffect(() => setSel('auto'), [post.postId]);
-  const shown = sel === 'auto' ? (current >= 0 ? current : fourIn ? null : 0) : sel;
+  const shown = sel === 'auto' ? (current >= 0 ? current : allIn ? null : 0) : sel;
   useEffect(() => {
     window.scrollTo(0, 0);
   }, [shown]);
 
   /** After step i, go to the next step still to do (or the finished card). */
   const goAfter = (i: number, doneNow: boolean[]) => {
-    const nxt = doneNow.findIndex((d, j) => j > i && !d && !sLocked[j]);
-    const any = nxt >= 0 ? nxt : doneNow.findIndex((d, j) => !d && !sLocked[j]);
-    setSel(any >= 0 ? any : doneNow.every(Boolean) ? null : 'auto');
+    const nxt = active.find((j) => j > i && !doneNow[j] && !sLocked[j]);
+    const any = nxt ?? active.find((j) => !doneNow[j] && !sLocked[j]);
+    setSel(any !== undefined ? any : active.every((j) => doneNow[j]) ? null : 'auto');
   };
-  /** Steps 2–5: the server answered; take its view, then move on. */
+  /** Steps after "Grab your post": the server answered; take its view, then move on. */
   const serverSaved = (i: number) => (next: DeliverView) => {
     onServerView(next);
     const p = next.posts.find((x) => x.postId === post.postId);
-    const l = p?.links ?? {};
-    const c = p?.codes ?? {};
-    const doneNow = [sDone[0], !!l.instagram && !!c.instagram, !!p?.storyScreenshot, !!l.tiktok && !!c.tiktok, !!l.x];
+    const h = progress(p?.links ?? {}, p?.codes ?? {}, !!p?.storyScreenshot);
+    const doneNow = [
+      sDone[0],
+      stepDone(req, 'instagram', h),
+      h.story,
+      stepDone(req, 'tiktok', h),
+      !!h.links.x,
+    ];
     // A step whose link just went in still waits for its code: stay on it.
     if (doneNow[i] === false && (i === 1 || i === 3)) return;
     doneNow[i] = true;
@@ -1402,12 +1472,12 @@ function PostScreen({
           <span className="tk-when">{undated ? 'Date TBD' : days === 0 ? 'Today' : ticketDate(post)}</span>
         </div>
         <div className="tk-bars" aria-hidden="true">
-          {sDone.map((d, i) => (
-            <span key={i} className={d || i === shown ? 'on' : ''} />
+          {active.map((i) => (
+            <span key={i} className={sDone[i] || i === shown ? 'on' : ''} />
           ))}
         </div>
         <div className="tk-steplabel">
-          {shown === null ? `All ${STEPS} done` : `Step ${shown + 1} of ${STEPS}`}
+          {shown === null ? `All ${STEPS} done` : `Step ${stepNo(shown)} of ${STEPS}`}
         </div>
         {undated && (
           <p className="tk-note">
@@ -1422,9 +1492,9 @@ function PostScreen({
 
       {/* steps before the open one, collapsed */}
       {shown !== null && shown > 0 && (
-        <div className="tk-donelist">{Array.from({ length: shown }, (_, i) => i).map((i) => (sDone[i] ? doneRow(i) : (
+        <div className="tk-donelist">{active.filter((i) => i < shown).map((i) => (sDone[i] ? doneRow(i) : (
           <button type="button" key={i} className="tk-donerow todo" onClick={() => open(i)}>
-            <span className="tk-dnum">{i + 1}</span>
+            <span className="tk-dnum">{stepNo(i)}</span>
             <span className="tk-dname">{NAMES[i]}</span>
             <span className="tk-dlabel">Not yet</span>
           </button>
@@ -1433,11 +1503,11 @@ function PostScreen({
 
       {shown === null && (
         <>
-          <div className="tk-donelist">{sDone.map((_, i) => doneRow(i))}</div>
+          <div className="tk-donelist">{active.map((i) => doneRow(i))}</div>
           <section className="tk-card tk-finished" role="status">
             <div className="tk-chead">
               <h2>All {STEPS} are up</h2>
-              <p>Thanks, {firstName}. We got your Instagram, TikTok and X links, your ad codes and your Story screenshot. {nextLine}</p>
+              <p>Thanks, {firstName}. We got everything for this post. {nextLine}</p>
             </div>
             <div className="tk-cpad">
               <button type="button" className="tk-go" onClick={onBack}>
@@ -1578,7 +1648,9 @@ function PostScreen({
             </button>
             {caption && (
               <p className="tk-small">
-                Use this same caption on Instagram, TikTok and X.
+                {(post.req ?? requirementsFor(null)).steps.includes('x')
+                  ? 'Use this same caption on Instagram, TikTok and X.'
+                  : 'Use this same caption on your Instagram posts.'}
                 {captionHasTag ? ' The tag and hashtag are already in it.' : ''}
               </p>
             )}
@@ -1621,7 +1693,10 @@ function PostScreen({
         <section className="tk-card">
           <div className="tk-chead">
             <h2>Post your {feed ? 'IG Feed post' : 'IG Reel'}</h2>
-            <p>About 3 minutes in the Instagram app.</p>
+            <p>
+              About 3 minutes in the Instagram app.
+              {req.collab && <> Invite <b>@{campaign.tagHandle ?? brand}</b> as a collaborator.</>}
+            </p>
           </div>
           <div className="tk-cpad">
             <Taps items={igTaps} />
@@ -1660,7 +1735,7 @@ function PostScreen({
               saved={links.instagram}
               onSaved={serverSaved(1)}
             />
-            {links.instagram && (
+            {links.instagram && req.codes.instagram && (
               <CodeField
                 token={token}
                 postId={post.postId}
@@ -1693,7 +1768,7 @@ function PostScreen({
             <p>About 1 minute. Same {feed ? 'post' : 'Reel'}, on your Story.</p>
           </div>
           <div className="tk-cpad">
-            <Taps items={storyTaps(feed, who)} />
+            <Taps items={storyTaps(feed, who, req.storyLink, req.collab)} />
             <div className="tk-callout">
               <b>Why a screenshot?</b> Stories disappear after 24 hours, so the screenshot is how we show {brand} it
               went up.
@@ -1714,33 +1789,49 @@ function PostScreen({
       {shown === 3 && (
         <section className="tk-card">
           <div className="tk-chead">
-            <h2>Post it on TikTok</h2>
-            <p>About 3 minutes. Same {feed ? 'photos' : 'video'}, same caption.</p>
+            <h2>{req.tiktokMode === 'repost' ? `Repost ${brand}'s TikTok` : 'Post it on TikTok'}</h2>
+            <p>
+              {req.tiktokMode === 'repost'
+                ? `${brand} posts your ${feed ? 'photos' : 'video'} on TikTok and tags you. Repost it the same day.`
+                : `About 3 minutes. Same ${feed ? 'photos' : 'video'}, same caption.`}
+            </p>
           </div>
           <div className="tk-cpad">
-            <Taps items={tiktokTaps(feed, who, photos.length)} />
-            <div className="tk-callout">
-              <b>Don&apos;t skip 04.</b> TikTok requires the branded content label on paid posts.
-            </div>
-            {!feed && <PostWalk key={post.postId} platform="tiktok" />}
+            {req.tiktokMode === 'repost' ? (
+              <Taps items={tiktokRepostTaps(who)} />
+            ) : (
+              <>
+                <Taps items={tiktokTaps(feed, who, photos.length)} />
+                <div className="tk-callout">
+                  <b>Don&apos;t skip 04.</b> TikTok requires the branded content label on paid posts.
+                </div>
+                {!feed && <PostWalk key={post.postId} platform="tiktok" />}
+              </>
+            )}
           </div>
           <div className="tk-tear">
             <LinkField
               token={token}
               postId={post.postId}
               platform="tiktok"
-              label="Paste your TikTok's link"
+              label={req.tiktokMode === 'repost' ? 'Paste the link to the TikTok you reposted' : "Paste your TikTok's link"}
               placeholder="tiktok.com/t/…"
               helper={
-                <>
-                  On your TikTok: tap <b>···</b> → <b>Copy link</b>.
-                </>
+                req.tiktokMode === 'repost' ? (
+                  <>
+                    On {brand}&apos;s post: tap the <b>Share</b> arrow → <b>Copy link</b>.
+                  </>
+                ) : (
+                  <>
+                    On your TikTok: tap <b>···</b> → <b>Copy link</b>.
+                  </>
+                )
               }
               buttonLabel="Save link"
               saved={links.tiktok}
               onSaved={serverSaved(3)}
             />
-            {links.tiktok && (
+            {links.tiktok && req.codes.tiktok && (
               <CodeField
                 token={token}
                 postId={post.postId}
@@ -1816,11 +1907,11 @@ function PostScreen({
       )}
 
       {/* steps after the open one */}
-      {shown !== null && shown < STEPS - 1 && (
+      {shown !== null && active.some((i) => i > shown) && (
         <div className="tk-later">
           <div className="tk-flabel">Still to go</div>
           <div className="tk-laterlist">
-            {Array.from({ length: STEPS - 1 - shown }, (_, k) => shown + 1 + k).map((i) => (
+            {active.filter((i) => i > shown).map((i) => (
               <button
                 type="button"
                 key={i}
@@ -1828,7 +1919,7 @@ function PostScreen({
                 onClick={() => open(i)}
                 disabled={sLocked[i] && !sDone[i]}
               >
-                <span className="tk-lnum">{sDone[i] ? CHECK : i + 1}</span>
+                <span className="tk-lnum">{sDone[i] ? CHECK : stepNo(i)}</span>
                 <span className="tk-lname">{NAMES[i]}</span>
                 <span className="tk-lsub">{sDone[i] ? 'Done' : sLocked[i] ? 'Once your date is set' : SUBS[i]}</span>
               </button>

@@ -76,6 +76,18 @@ const SHEET_SYNC: Record<string, SheetTarget> = {
       fileSuffix: "Raising Cane's Basketball 2026",
     },
   },
+  // Drink LICK · LICK Energy · NIL Texas — INTERNAL sheet, Athlete List tab.
+  // Only the two Instagram links have columns there; the Story screenshot and
+  // TikTok repost link stay in the Hub.
+  '8a1448fe-0fb9-4309-905c-3df8f1702fb5': {
+    spreadsheetId: '10THXtPJft7aT80fnf4Jj0JL7nf_FiDIcyavflNyDHhM',
+    tab: 'Athlete List',
+    handleHeader: 'IG Username',
+    columns: {
+      reel: { instagram: 'IG Reel Link' },
+      feed: { instagram: 'IG Feed Link' },
+    },
+  },
 };
 
 /** Which Story this is: 01 goes with the first post (reel), 02 with the second (feed). */
