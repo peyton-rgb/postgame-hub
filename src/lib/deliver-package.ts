@@ -37,7 +37,8 @@
 // athlete's Story (proved with a screenshot), TikTok and X. The three links
 // are rows in posting_package_links; the Story screenshot is a
 // posting_package_files row of kind 'story_screenshot' at position 0.
-// A post is Posted — the payment trigger — only when all four are in, and
+// A post is Posted — the payment trigger — only when every step its campaign
+// asks for is in (all four for Cane's; see post-requirements.ts), and
 // maybeMarkPosted() below is the ONLY athlete-side code that sets it.
 // ============================================================
 
@@ -45,6 +46,7 @@ import { randomUUID } from 'crypto';
 import { createLiveServiceSupabase } from '@/lib/supabase-server';
 import { CODE_PLATFORMS, PLATFORMS, type CodePlatform, type Platform } from '@/lib/post-link';
 import { mirrorCodeToSheet, mirrorLinkToSheet, mirrorStoryToDriveAndSheet } from '@/lib/posting-sheet-sync';
+import { allStepsDone, requirementsFor, type PostRequirements } from '@/lib/post-requirements';
 import {
   BRAND_LOGO_COLUMNS,
   pickBrandLogo,
@@ -121,6 +123,11 @@ type Deliverable = {
   files?: string[];
   platforms?: string[];
   walkthrough?: string | null;
+  /** Per-campaign steps (see post-requirements.ts). Absent = the Cane's set. */
+  ad_codes?: string[] | null;
+  collab?: boolean | null;
+  tiktok?: string | null;
+  story_link?: string | null;
 };
 
 type CampaignRow = {
@@ -171,6 +178,8 @@ export type DeliverPost = {
   };
   walkthrough: string | null;
   platforms: string[];
+  /** Which steps this post asks for, and whether they need codes (post-requirements.ts). */
+  req: PostRequirements;
   link: { liveUrl: string | null; postedAt: string | null };
   /** Per-platform post links (migration 075). Missing key = not in yet. */
   links: Partial<Record<Platform, string>>;
@@ -508,6 +517,7 @@ export async function loadDeliverView(token: string): Promise<DeliverView | null
       },
       walkthrough: deliverable?.walkthrough ?? null,
       platforms: deliverable?.platforms ?? [],
+      req: requirementsFor(deliverable),
       link: { liveUrl: r.live_url, postedAt: r.posted_at },
       links: {
         // live_url has always held the Instagram link; keep reading it for
@@ -581,7 +591,7 @@ export async function loadPackageState(
 // The only columns an athlete may write. Anything else in a caller's object
 // is dropped here, so a route cannot widen the write by accident.
 // posted_at / status are NOT here: since migration 075 only maybeMarkPosted()
-// sets them, once all four platforms are in.
+// sets them, once every step the post's campaign asks for is in.
 type AthleteWrite = Partial<Pick<PackageRow, 'confirmed_at' | 'live_url'>>;
 
 /**
@@ -650,13 +660,39 @@ const UNDEFINED_COLUMN = '42703';
 
 /**
  * THE payment trigger. Marks one post Posted — status 'posted', posted_at
- * now — only when all four are in: the Instagram, TikTok and X link rows and
- * a Story screenshot. Runs after every athlete link / screenshot write.
+ * now — only when every step the post's campaign asks for is in. For Cane's
+ * that is all four (Instagram, TikTok and X link rows with their ad codes,
+ * and a Story screenshot); other campaigns list fewer in
+ * posting_campaigns.deliverables (see post-requirements.ts). Runs after every
+ * athlete link / screenshot write.
  *
  * Once only: the update is conditioned on posted_at still being null, so two
  * writes landing together can't both stamp it, and a post already marked
  * (by staff, or earlier) is never re-stamped.
  */
+/** The steps one post asks for, from its campaign's deliverables list. */
+async function loadRequirements(packageId: string): Promise<PostRequirements> {
+  const supabase = createLiveServiceSupabase();
+  const { data: pkg, error } = await supabase
+    .from('posting_packages')
+    .select('deliverable_key, posting_campaign_id')
+    .eq('id', packageId)
+    .maybeSingle();
+  const row = pkg as { deliverable_key: string | null; posting_campaign_id: string | null } | null;
+  if (error || !row?.posting_campaign_id) {
+    if (error) console.error('deliver: requirements lookup failed', error);
+    return requirementsFor(null);
+  }
+  const { data: campaign, error: campaignError } = await supabase
+    .from('posting_campaigns')
+    .select('deliverables')
+    .eq('id', row.posting_campaign_id)
+    .maybeSingle();
+  if (campaignError) console.error('deliver: requirements lookup failed', campaignError);
+  const list = ((campaign as { deliverables: Deliverable[] | null } | null)?.deliverables ?? []) as Deliverable[];
+  return requirementsFor(list.find((d) => d.key === row.deliverable_key) ?? null);
+}
+
 export async function maybeMarkPosted(packageId: string): Promise<boolean> {
   const supabase = createLiveServiceSupabase();
   const [{ data: links, error: linkError }, { count: stories, error: storyError }] = await Promise.all([
@@ -673,11 +709,16 @@ export async function maybeMarkPosted(packageId: string): Promise<boolean> {
   }
   const rows = (links as { platform: string; ad_code: string | null }[] | null) ?? [];
   const have = new Set(rows.map((l) => l.platform));
-  // Instagram and TikTok also need their ad code (migration 101) before the
-  // post counts as Posted — Posted is what starts payment.
   const coded = new Set(rows.filter((l) => !!l.ad_code?.trim()).map((l) => l.platform));
-  const complete =
-    PLATFORMS.every((p) => have.has(p)) && CODE_PLATFORMS.every((p) => coded.has(p)) && (stories ?? 0) > 0;
+
+  // Which steps this post's campaign asks for. If the campaign can't be read,
+  // fall back on the full Cane's set: never mark Posted on less than intended.
+  const req = await loadRequirements(packageId);
+  const complete = allStepsDone(req, {
+    links: Object.fromEntries(PLATFORMS.map((p) => [p, have.has(p)])),
+    codes: Object.fromEntries(CODE_PLATFORMS.map((p) => [p, coded.has(p)])),
+    story: (stories ?? 0) > 0,
+  });
   if (!complete) return false;
 
   const { data, error } = await supabase
