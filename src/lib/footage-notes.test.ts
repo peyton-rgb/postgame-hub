@@ -13,7 +13,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { layoutFrom, splitSheet, partCaption, clock, spillIndex, frameSpan, cleanNotes, searchText, describeParts, fitSize, MAX_EDGE, MAX_TOKENS, SHEET_TOKENS, NOTES_SYSTEM, MAX_MOMENTS } from "./footage-notes.ts";
+import { layoutFrom, splitSheet, partCaption, clock, spillIndex, scrubNames, captionLine, frameSpan, cleanNotes, searchText, describeParts, fitSize, MAX_EDGE, MAX_TOKENS, SHEET_TOKENS, NOTES_SYSTEM, MAX_MOMENTS } from "./footage-notes.ts";
 
 const VERTICAL = { frames: 100, padding: 1, thumb_width: 270, thumb_height: 480 };
 const HORIZONTAL = { frames: 100, padding: 1, thumb_width: 480, thumb_height: 270 };
@@ -179,7 +179,63 @@ test("a setting the model did supply is not overwritten by a spilled one", () =>
   assert.equal(notes.setting, "indoor gym");
 });
 
-test("the instructions keep printed names as quotations and never carry them forward", () => {
-  assert.ok(NOTES_SYSTEM.includes("Never use a name as the subject of a sentence"));
-  assert.ok(NOTES_SYSTEM.includes("Never carry a name to frames where it is not printed"));
+test("the instructions keep names out of sentences and send captions to their own list", () => {
+  assert.ok(NOTES_SYSTEM.includes("Never write a person's name in summary, setting, usable_for or moments"));
+  assert.ok(NOTES_SYSTEM.includes("go in captions instead"));
+});
+
+// The sentences below are word for word what the job wrote for the pilot edits.
+const PILOT_NAMES = ["Arch Manning", "Peyton Manning", "Eli Manning", "Trinidad Chambliss", "Drew Mestemaker", "Gunner Stockton", "Cole Ballard", "Kamario Taylor"];
+
+test("a name carried forward to frames with no caption is removed", () => {
+  assert.equal(
+    scrubNames("Peyton speaks to camera on a stadium field, then a player in a navy shirt throws a football.", PILOT_NAMES),
+    "A captioned person speaks to camera on a stadium field, then a player in a navy shirt throws a football."
+  );
+  assert.equal(scrubNames("then a shot of Eli in a blue cap with arms crossed.", PILOT_NAMES), "then a shot of a captioned person in a blue cap with arms crossed.");
+  assert.equal(
+    scrubNames("Captioned Drew Mestemaker throws footballs at night; Trinidad-style player in navy shirt throws.", PILOT_NAMES),
+    "A captioned person throws footballs at night; a captioned person player in navy shirt throws."
+  );
+  assert.equal(scrubNames("Kamario Taylor holds a red helmet", PILOT_NAMES), "A captioned person holds a red helmet");
+});
+
+test("a name word that is part of something else is left alone", () => {
+  const s = "Edit promoting Raising Cane's MPA (Manning Passing Academy) 30th anniversary event.";
+  assert.equal(scrubNames(s, PILOT_NAMES), s);
+  assert.equal(scrubNames("A large cheque reading TWENTY FIVE THOUSAND to MANNING PASSING ACADEMY.", PILOT_NAMES), "A large cheque reading TWENTY FIVE THOUSAND to MANNING PASSING ACADEMY.");
+  assert.equal(scrubNames("Player in a red jersey throws.", []), "Player in a red jersey throws.");
+});
+
+test("captions keep the name with the frames it is printed on, and nowhere else", () => {
+  const notes = cleanNotes(
+    {
+      summary: "Promo edit. Peyton Manning talks to players, then Julian Sayin throws.",
+      kind: "edit",
+      usable_for: ["Julian Sayin throw", "check presentation"],
+      text_on_screen: ["AIR-IT-OUT"],
+      captions: [
+        { name: "Julian Sayin", text: "Julian Sayin QB, Columbus OH", start_frame: 70, end_frame: 68 },
+        { name: "Peyton Manning", text: "Peyton Manning Pro Football Legend", start_frame: 4, end_frame: 7 },
+        { name: "", text: "no name, dropped", start_frame: 1, end_frame: 2 },
+        { name: "Off Sheet", text: "Off Sheet", start_frame: 300, end_frame: 310 },
+      ],
+      moments: [
+        { start_frame: 4, end_frame: 7, what: "Peyton Manning in a white cap smiles." },
+        { start_frame: 71, end_frame: 80, what: "Peyton holds a football and talks to players." },
+      ],
+    },
+    100
+  )!;
+  assert.deepEqual(notes.captions, [
+    { name: "Peyton Manning", text: "Peyton Manning Pro Football Legend", start_frame: 4, end_frame: 7 },
+    { name: "Julian Sayin", text: "Julian Sayin QB, Columbus OH", start_frame: 68, end_frame: 70 },
+  ]);
+  assert.equal(notes.summary, "Promo edit. A captioned person talks to players, then a captioned person throws.");
+  assert.deepEqual(notes.moments.map((m) => m.what), ["A captioned person in a white cap smiles.", "A captioned person holds a football and talks to players."]);
+  assert.deepEqual(notes.usable_for, ["check presentation"]);
+  // The caption text itself stays searchable.
+  assert.deepEqual(notes.text_on_screen, ["AIR-IT-OUT", "Peyton Manning Pro Football Legend", "Julian Sayin QB, Columbus OH"]);
+  assert.ok(searchText(notes).includes("Julian Sayin QB, Columbus OH"));
+  assert.equal(captionLine(notes.captions[1]), 'Caption on screen: "Julian Sayin QB, Columbus OH"');
 });

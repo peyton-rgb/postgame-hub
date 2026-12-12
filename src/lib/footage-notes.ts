@@ -171,6 +171,8 @@ export const MAX_MOMENTS = 16;
 export const PEOPLE = ["none", "one", "two", "small group", "crowd"] as const;
 
 export type CleanMoment = { start_frame: number; end_frame: number; what: string };
+/** A name caption, tied to the frames where it is actually printed. */
+export type CleanCaption = { name: string; text: string; start_frame: number; end_frame: number };
 export type CleanNotes = {
   summary: string;
   kind: (typeof KINDS)[number];
@@ -183,6 +185,7 @@ export type CleanNotes = {
   usable_for: string[];
   quality_flags: string[];
   moments: CleanMoment[];
+  captions: CleanCaption[];
 };
 
 /**
@@ -226,6 +229,48 @@ const list = (v: unknown, maxItems: number, maxLen: number): string[] => {
   return out;
 };
 
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * Take people's names out of a description.
+ *
+ * WHY THIS EXISTS. Finished edits have name captions burned in. Asked nicely
+ * not to, the model still wrote things like "Peyton speaks to camera" 48
+ * seconds after the caption, on frames where nothing is printed, and pinned a
+ * captioned name on the shot next to the right one. That is guessing who
+ * someone is from how they look. A prompt reduced it; it did not stop it. So
+ * the rule is enforced here instead: a name lives only in `captions`, tied to
+ * the frames where it is printed, and never in a sentence.
+ *
+ * Removes each full name, and each single word of a name when it stands alone
+ * ("Peyton speaks", "Trinidad-style player"). A name word followed by another
+ * capitalised word is left, so "Manning Passing Academy" survives a caption
+ * reading "Eli Manning".
+ */
+export function scrubNames(input: string, names: string[]): string {
+  const fulls = Array.from(new Set(names.map((n) => n.trim()).filter((n) => n.length >= 3))).sort((a, b) => b.length - a.length);
+  if (!fulls.length || !input) return input;
+  const tail = "(?:'s|\u2019s)?(?:-(?:style|like|type|esque))?";
+  const WHO = "a captioned person";
+  let out = input;
+  for (const full of fulls) {
+    out = out.replace(new RegExp(`(?<![\\w-])${escapeRe(full)}${tail}(?![\\w-])`, "gi"), WHO);
+  }
+  const words = new Set<string>();
+  for (const full of fulls) for (const w of full.split(/\s+/)) if (w.length >= 3 && /^[A-Z]/.test(w)) words.add(w);
+  for (const w of Array.from(words)) {
+    out = out.replace(new RegExp(`(?<![\\w-])${escapeRe(w)}${tail}(?![\\w-])(?!\\s+[A-Z])`, "g"), WHO);
+  }
+  out = out
+    .replace(/\bcaptioned\s+a captioned person\b/gi, WHO)
+    .replace(/a captioned person(?:\s+captioned\b)/gi, WHO)
+    .replace(/\s{2,}/g, " ")
+    .trim();
+  // Keep sentences starting with a capital.
+  out = out.replace(/([.!?]\s+)a captioned person/g, "$1A captioned person");
+  return out.startsWith(WHO) ? "A" + out.slice(1) : out;
+}
+
 /**
  * Tidy Claude's answer before it is saved. Anything malformed is dropped
  * rather than guessed at: a moment with no frame numbers, a frame number
@@ -260,19 +305,50 @@ export function cleanNotes(raw: unknown, frames: number): CleanNotes | null {
   }
   moments.sort((a, b) => a.start_frame - b.start_frame);
 
+  const captions: CleanCaption[] = [];
+  if (Array.isArray(r.captions)) {
+    for (const c of r.captions) {
+      if (!c || typeof c !== "object") continue;
+      const cc = c as Record<string, unknown>;
+      const name = text(cc.name, 80);
+      const shown = text(cc.text, 160) || name;
+      let start = Math.round(Number(cc.start_frame));
+      let end = Math.round(Number(cc.end_frame));
+      if (!name || !Number.isFinite(start) || !Number.isFinite(end)) continue;
+      if (end < start) [start, end] = [end, start];
+      if (end < 1 || start > frames) continue;
+      captions.push({ name, text: shown, start_frame: Math.max(1, start), end_frame: Math.min(frames, end) });
+      if (captions.length >= 60) break;
+    }
+  }
+  captions.sort((a, b) => a.start_frame - b.start_frame);
+  // Names come out of every sentence; they stay only in `captions` and text_on_screen.
+  const names = captions.map((c) => c.name);
+  const clean = (v: string) => scrubNames(v, names);
+  for (const m of moments) m.what = clean(m.what);
+
   return {
-    summary,
+    summary: clean(summary),
     kind,
-    setting: text(r.setting, 200) || text(spilled(typeof r.summary === "string" ? r.summary : "", "setting"), 200) || null,
+    setting: clean(text(r.setting, 200) || text(spilled(typeof r.summary === "string" ? r.summary : "", "setting"), 200)) || null,
     people_count: people,
     shot_types: list(r.shot_types, 12, 40),
     visible_brands: list(r.visible_brands, 12, 60),
     products: list(r.products, 12, 60),
-    text_on_screen: list(r.text_on_screen, 12, 120),
-    usable_for: list(r.usable_for, 8, 60),
+    // Room for every caption: the pilot edit with 15 name captions lost three to a limit of 12.
+    text_on_screen: list([...(Array.isArray(r.text_on_screen) ? r.text_on_screen : []), ...captions.map((c) => c.text)], 40, 160),
+    // A search tag with a name in it is dropped whole: the name is already in captions.
+    usable_for: list(r.usable_for, 8, 60).filter((tag) => clean(tag) === tag),
     quality_flags: list(r.quality_flags, 8, 40),
     moments,
+    captions,
   };
+}
+
+/** How a name caption reads in the list of moments. */
+export const CAPTION_PREFIX = "Caption on screen: ";
+export function captionLine(c: CleanCaption): string {
+  return `${CAPTION_PREFIX}"${c.text}"`;
 }
 
 /** One block of plain text per clip, for word search. */
@@ -299,9 +375,9 @@ export const NOTES_SYSTEM = `You are cataloguing video footage for Postgame, a s
 
 Rules:
 - Describe only what you can see in the frames. Never guess.
-- Never guess who someone is and never name a person from how they look. Describe people by what they wear and do (for example "player in a red number 12 jersey").
-- Words printed on screen are different: copy a caption, lower third, sign or jersey name exactly as written into text_on_screen. In a moment, a printed name may appear only as a quotation of that text, for the frames where it is visible: write 'man in a white cap, caption reads "Sam Lee"', not 'Sam Lee smiles'. Never use a name as the subject of a sentence.
-- Never carry a name to frames where it is not printed. Someone who resembles an earlier captioned person is described by appearance only: similar clothes are not proof it is the same person.
+- Never guess who someone is. Describe every person by what they wear and do (for example "player in a red number 12 jersey").
+- Never write a person's name in summary, setting, usable_for or moments, not even when a caption shows it. When a name caption is over someone, say "captioned": "captioned man in a white cap smiles".
+- Name captions and lower thirds go in captions instead, one entry each time one appears: the person's name, the full caption exactly as printed, and the first and last frame where it is visible. Other printed words (signs, titles, jersey text) go in text_on_screen.
 - List a brand only when you can actually read its logo or name in a frame. If you are not sure, leave it out. Do not compare an object to a brand that is not readable on it.
 - "raw" means untouched camera footage: one continuous shot or a few takes, no graphics. "edit" means a finished or partly finished cut: several different scenes, titles, logos or end cards. "graphic" means a title card, animation or screen recording with no live footage.
 - A moment is a stretch of frames showing the same thing. Give each one its first and last frame number. Cover the whole clip. A single continuous shot is one moment.
@@ -330,6 +406,20 @@ export const NOTES_TOOL = {
       text_on_screen: { type: "array", items: { type: "string" }, description: "Readable words: titles, captions, signs, jersey names." },
       usable_for: { type: "array", items: { type: "string" }, description: "Short tags an editor might search: for example 'smiling to camera', 'team celebration', 'food close-up'." },
       quality_flags: { type: "array", items: { type: "string" }, description: "Only real problems visible in the frames: dark, overexposed, out of focus, motion blur, obstructed." },
+      captions: {
+        type: "array",
+        description: "Name captions and lower thirds only. Empty when there are none.",
+        items: {
+          type: "object",
+          properties: {
+            name: { type: "string", description: "The person's name alone, as printed: 'Sam Lee'." },
+            text: { type: "string", description: "The whole caption as printed: 'Sam Lee QB, Austin TX'." },
+            start_frame: { type: "integer" },
+            end_frame: { type: "integer" },
+          },
+          required: ["name", "text", "start_frame", "end_frame"],
+        },
+      },
       moments: {
         type: "array",
         items: {

@@ -38,6 +38,7 @@ import {
   splitSheet,
   describeParts,
   partCaption,
+  captionLine,
   SHEET_TOKENS,
   frameSpan,
   cleanNotes,
@@ -253,9 +254,15 @@ async function describeOne(
   if (saveError) throw new Error(`Could not save notes for ${file.name}: ${saveError.message}`);
 
   await supabase.from("footage_moments").delete().eq("file_id", row.file_id);
-  if (notes.moments.length) {
+  // A name caption is saved as its own row, for exactly the frames where it is
+  // printed. That is the only place a person's name is tied to a time.
+  const rows = [
+    ...notes.moments,
+    ...notes.captions.map((c) => ({ start_frame: c.start_frame, end_frame: c.end_frame, what: captionLine(c) })),
+  ];
+  if (rows.length) {
     const { error: momentError } = await supabase.from("footage_moments").insert(
-      notes.moments.map((m) => {
+      rows.map((m) => {
         const span = frameSpan(m.start_frame, m.end_frame, layout.frames, duration);
         return {
           file_id: row.file_id,
