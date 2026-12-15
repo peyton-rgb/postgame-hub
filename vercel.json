@@ -20,6 +20,9 @@
     },
     "src/app/api/cron/footage-notes/route.ts": {
       "maxDuration": 300
+    },
+    "src/app/api/cron/posting-content-sync/route.ts": {
+      "maxDuration": 300
     }
   },
   "crons": [
@@ -66,6 +69,10 @@
     {
       "path": "/api/cron/footage-notes",
       "schedule": "*/5 * * * *"
+    },
+    {
+      "path": "/api/cron/posting-content-sync",
+      "schedule": "*/10 * * * *"
     }
   ]
 }
