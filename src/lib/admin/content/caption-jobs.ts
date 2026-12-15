@@ -8,6 +8,11 @@
 // FFmpeg machine from running out of memory when a whole folder is pasted.
 // ============================================================
 
+// Fixing after a render ("Fix captions", migration 105): the worker's callback
+// saves every line to caption_jobs.lines. The fix screen changes a line's words
+// or position and re-queues the SAME row; the worker then re-renders from the
+// saved lines (no transcription). Rows from before migration 105 have no lines.
+
 export type CaptionJobStatus = "queued" | "pending" | "done" | "failed";
 
 export type CaptionJob = {
@@ -25,6 +30,60 @@ export type CaptionJob = {
 
 export const CAPTION_JOB_COLUMNS =
   "id, source_name, status, result_link, result_name, error, created_by_email, created_at, checks";
+
+/** One caption line as the worker saved it. Positions are in px on the
+ *  1080x1920 caption canvas; bottomY is the bottom of the letters. */
+export type CaptionLine = {
+  text: string;
+  start: number;
+  end: number;
+  bottomY: number;
+  words: { start: number; end: number; text: string }[];
+  still: string | null;    // caption-free frame while this line is on screen
+  stillT: number | null;
+};
+
+/** A job opened on the fix screen. */
+export type CaptionJobDetail = CaptionJob & {
+  drive_file_id: string;
+  lines: CaptionLine[] | null;
+  note: string | null;
+  fixed_at: string | null;
+  fixed_by_email: string | null;
+};
+
+export const CAPTION_JOB_DETAIL_COLUMNS =
+  CAPTION_JOB_COLUMNS + ", drive_file_id, lines, note, fixed_at, fixed_by_email";
+
+/** Kirsten's Reels safe zone and where a line may sit. Keep in step with
+ *  ffmpeg-worker/captions/glass-karaoke.js (POSITION) — the worker clamps and
+ *  checks again, so a mismatch can't put a caption outside the zone. */
+export const CAPTION_CANVAS = { w: 1080, h: 1920 };
+export const CAPTION_SAFE_ZONE = { left: 120, top: 270, right: 959, stepY: 1142, rightBelowStep: 839, bottom: 1469 };
+export const CAPTION_POSITION = {
+  min: 324, standard: 1128, max: 1452,
+  centerX: 540, maxWidth: 808,             // at or above the standard spot
+  lowerCenterX: 480, lowerMaxWidth: 688,   // below it, beside the like/comment/share buttons
+};
+
+export function clampCaptionY(y: unknown): number {
+  const n = Math.round(Number(y));
+  if (!Number.isFinite(n)) return CAPTION_POSITION.standard;
+  return Math.min(CAPTION_POSITION.max, Math.max(CAPTION_POSITION.min, n));
+}
+
+/** Lines only count if they're the full objects (an older worker sent plain text). */
+export function usableCaptionLines(lines: unknown): CaptionLine[] | null {
+  if (!Array.isArray(lines) || !lines.length) return null;
+  const ok = lines.every((l) => l && typeof l === "object" && Array.isArray((l as CaptionLine).words) && (l as CaptionLine).words.length);
+  return ok ? (lines as CaptionLine[]) : null;
+}
+
+/** "0:07" */
+export function captionClock(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
 
 export type DriveLink = { kind: "file" | "folder"; id: string };
 

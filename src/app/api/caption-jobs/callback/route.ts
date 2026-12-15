@@ -1,15 +1,18 @@
 // src/app/api/caption-jobs/callback/route.ts
 // ─────────────────────────────────────────────────────────────
 // POST /api/caption-jobs/callback   (called by the FFmpeg worker, not the browser)
-// Body: { jobId, ok: true, fileId, webViewLink, name, check }
+// Body: { jobId, ok: true, fileId, webViewLink, name, check, captionLines }
 //     | { jobId, ok: false, error, check? }
 // Flips the caption_jobs row to done / failed, then starts the next queued job.
+// captionLines (each line's words, timing, position and still) are saved so the
+// Fix captions screen can change a line later. A failed job keeps the lines it had.
 // Auth: x-ffmpeg-secret.
 // ─────────────────────────────────────────────────────────────
 
 import { NextRequest, NextResponse } from "next/server";
 import { createServiceSupabase } from "@/lib/supabase";
 import { startNextCaptionJob } from "@/lib/admin/content/caption-jobs-queue";
+import { usableCaptionLines } from "@/lib/admin/content/caption-jobs";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
@@ -24,7 +27,8 @@ export async function POST(request: NextRequest) {
 
   const update = ok
     ? { status: "done", result_file_id: body.fileId ?? null, result_link: body.webViewLink ?? null,
-        result_name: body.name ?? null, checks: body.check ?? null, error: null }
+        result_name: body.name ?? null, checks: body.check ?? null, error: null,
+        ...(usableCaptionLines(body.captionLines) ? { lines: body.captionLines } : {}) }
     : { status: "failed", error: String(body.error || "Something went wrong"), checks: body.check ?? null };
 
   const { error } = await createServiceSupabase()

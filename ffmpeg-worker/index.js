@@ -643,8 +643,13 @@ app.post(
 // The original is never moved or changed. Nothing is uploaded unless every
 // caption line passes both checks (safe zone + filled red).
 //
-// Body: { driveFileId, callbackUrl, jobId }
-// Callback: { jobId, ok: true, fileId, webViewLink, name, folderId, check, lines }
+// Body: { driveFileId, callbackUrl, jobId, lines? }
+//   lines: a re-render after a fix on the Hub's "Fix captions" screen. The saved
+//   lines (words, timing, position) are used as they are; nothing is transcribed.
+// Callback: { jobId, ok: true, fileId, webViewLink, name, folderId, check, lines, captionLines }
+//   captionLines: [{ text, start, end, bottomY, words, still, stillT }], saved by
+//   the Hub so a line can be fixed later. `still` is a caption-free frame in
+//   Supabase Storage (campaign-media/caption-stills/<jobId>/).
 //         | { jobId, ok: false, error, check? }
 // Like /composite, the request stays open until the work is done so Fly keeps the
 // machine running; the Hub fires it and polls its own job row.
@@ -679,6 +684,24 @@ function holdMachineAwake(label) {
   return () => ctrl.abort();
 }
 
+/** Upload each line's caption-free still; returns public URLs by line index.
+ *  Never fails the job: without stills the Hub just shows the line with no picture. */
+async function uploadCaptionStills(jobId, stills) {
+  const urls = [];
+  let supabase;
+  try { supabase = getSupabase(); } catch { return urls; }
+  const stamp = Date.now();   // new name each run so a browser never shows the last run's frame
+  for (let i = 0; i < stills.length; i++) {
+    if (!stills[i]) continue;
+    const storagePath = `caption-stills/${jobId}/${stamp}-${i}.jpg`;
+    const { error } = await supabase.storage.from("campaign-media")
+      .upload(storagePath, fs.readFileSync(stills[i].path), { contentType: "image/jpeg", cacheControl: "3600", upsert: true });
+    if (error) { console.error(`[captions] ${jobId}: still ${i} upload failed: ${error.message}`); continue; }
+    urls[i] = supabase.storage.from("campaign-media").getPublicUrl(storagePath).data.publicUrl;
+  }
+  return urls;
+}
+
 async function captionsFolderFor(drive, fileId) {
   const f = await drive.files.get({ fileId, supportsAllDrives: true, fields: "id, name, parents, mimeType" });
   const parent = f.data.parents && f.data.parents[0];
@@ -691,7 +714,7 @@ async function captionsFolderFor(drive, fileId) {
 }
 
 app.post("/captions", authenticate, async (req, res) => {
-  const { driveFileId, callbackUrl, jobId } = req.body || {};
+  const { driveFileId, callbackUrl, jobId, lines: fixedLines } = req.body || {};
   if (!driveFileId || !callbackUrl || !jobId) {
     return res.status(400).json({ error: "driveFileId, callbackUrl and jobId are required" });
   }
@@ -705,9 +728,10 @@ app.post("/captions", authenticate, async (req, res) => {
 
     console.log(`[captions] ${jobId}: downloading ${file.name}`);
     srcPath = await driveDownloadToTemp(drive, driveFileId);
-    const { outPath, lines, check } = await captionJob(srcPath, workDir, {
+    const { outPath, lines, check, stills = [] } = await captionJob(srcPath, workDir, {
       apiKey: process.env.OPENAI_API_KEY,
       log: (msg) => console.log(`[captions] ${jobId}: ${msg}`),
+      lines: Array.isArray(fixedLines) && fixedLines.length ? fixedLines : null,
     });
 
     // Too many lines failed → save nothing. A few → save, and the Hub flags
@@ -721,8 +745,10 @@ app.post("/captions", authenticate, async (req, res) => {
     await driveTrashByName(drive, name, folderId);   // re-running replaces the old copy (trash, not delete)
     console.log(`[captions] ${jobId}: uploading ${name}`);
     const up = await driveUpload(drive, outPath, name, folderId);
+    const stillUrls = await uploadCaptionStills(jobId, stills);
     const result = { jobId, ok: true, fileId: up.id, webViewLink: up.webViewLink, name, folderId, check,
-                     lines: lines.map((l) => l.text) };
+                     lines: lines.map((l) => l.text),
+                     captionLines: lines.map((l, i) => ({ ...l, still: stillUrls[i] || null, stillT: stills[i] ? stills[i].t : null })) };
     await postCallback(callbackUrl, result);
     res.json(result);
   } catch (err) {

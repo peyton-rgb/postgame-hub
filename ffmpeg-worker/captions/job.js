@@ -17,6 +17,10 @@
 //                      scales to any resolution and lands in the same place.
 //   4. spot check      a few lines are checked again on the full-quality output.
 //
+// A re-render after a fix in the Hub ("Fix captions": a line moved or retyped)
+// passes the saved lines in, skips step 1 and runs the same checks. Every job
+// also saves one caption-free still per line for that screen (lineStills).
+//
 // index.js handles Drive (download, "Captions" folder, upload) and only uploads
 // when every check passes.
 // ============================================================
@@ -24,7 +28,7 @@
 const fs = require("fs");
 const path = require("path");
 const { spawn } = require("child_process");
-const { buildAss } = require("./glass-karaoke");
+const { buildAss, buildAssFromLines } = require("./glass-karaoke");
 
 const FONTS_DIR = path.join(__dirname, "fonts");
 const W = 1080, H = 1920; // the caption canvas, the working copy and check frames are all this size
@@ -166,6 +170,26 @@ async function checkLines(originalPath, captionedPath, lines, duration = Infinit
   return { total: lines.length, passed: lines.length - problems.length, problems };
 }
 
+// -- Stills for the Hub's "Fix captions" screen -----------------------------------
+
+/** One small still of the video WITHOUT captions per line, taken while the line
+ *  is on screen, so the Hub can show where a caption sits and let it be moved.
+ *  Returns [{ path, t }] in line order (a failed still is just left out). */
+async function lineStills(videoPath, lines, workDir, duration = Infinity) {
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    const t = Math.max(0, Math.min((l.start + l.end) / 2, duration - 0.1));
+    const file = path.join(workDir, `still-${i}.jpg`);
+    try {
+      await run("ffmpeg", ["-y", "-v", "error", "-ss", t.toFixed(3), "-i", videoPath, "-frames:v", "1",
+        "-vf", "scale=540:960", "-q:v", "5", file]);
+      out[i] = { path: file, t: Math.round(t * 100) / 100 };
+    } catch { /* the Hub shows the line without a picture */ }
+  }
+  return out;
+}
+
 // -- Rendering ---------------------------------------------------------------
 
 function subtitlesFilter(assPath) {
@@ -222,7 +246,7 @@ function sampleLines(lines) {
  * { outPath, lines, check, timings, source }. Does not touch Drive.
  * Throws if the video isn't vertical 9:16, has no speech, or fails a check.
  */
-async function captionJob(srcPath, workDir, { apiKey, log = () => {} } = {}) {
+async function captionJob(srcPath, workDir, { apiKey, log = () => {}, lines: fixedLines = null } = {}) {
   const timings = {};
   const clock = async (label, fn) => {
     const t0 = Date.now();
@@ -238,11 +262,20 @@ async function captionJob(srcPath, workDir, { apiKey, log = () => {} } = {}) {
   }
   log(`source is ${source.width}x${source.height}, ${Math.round(source.duration)}s`);
 
-  const heard = await clock("transcribe", () => transcribe(srcPath, workDir, apiKey));
-  const words = fitWordsToVideo(heard, source.duration);
-  if (!words.length) throw new Error("no speech found in the video");
-
-  const { ass, lines } = buildAss(words);
+  // A re-render after a fix in the Hub brings its own lines (words, timing and
+  // position), so there is nothing to listen to again.
+  let built;
+  if (Array.isArray(fixedLines) && fixedLines.length) {
+    built = buildAssFromLines(fixedLines);
+    if (!built.lines.length) throw new Error("every caption line was emptied, so there was nothing to add");
+    log(`re-render from ${built.lines.length} saved lines (no transcription)`);
+  } else {
+    const heard = await clock("transcribe", () => transcribe(srcPath, workDir, apiKey));
+    const words = fitWordsToVideo(heard, source.duration);
+    if (!words.length) throw new Error("no speech found in the video");
+    built = buildAss(words);
+  }
+  const { ass, lines } = built;
   const assPath = path.join(workDir, "captions.ass");
   fs.writeFileSync(assPath, ass);
 
@@ -255,16 +288,20 @@ async function captionJob(srcPath, workDir, { apiKey, log = () => {} } = {}) {
     const check = await clock("check", () => checkLines(srcPath, outPath, lines, source.duration));
     check.final = { settings, width: source.width, height: source.height, timings };
     check.blocking = isBlocking(check);
-    return { outPath: check.blocking ? null : outPath, lines, check, timings, source };
+    const stills = check.blocking ? [] : await lineStills(srcPath, lines, workDir, source.duration);
+    return { outPath: check.blocking ? null : outPath, lines, check, timings, source, stills };
   }
 
   // Big video: small copy + captioned preview in one pass, then check every line.
+  let stills = [];
   const check = await clock("small copy + preview + check", async () => {
     const { proxy, preview } = await makeProxyAndPreview(srcPath, assPath, workDir);
-    return checkLines(proxy, preview, lines, source.duration);
+    const c = await checkLines(proxy, preview, lines, source.duration);
+    stills = await lineStills(proxy, lines, workDir, source.duration);   // from the small copy: quick
+    return c;
   });
   check.blocking = isBlocking(check);
-  if (check.blocking) return { outPath: null, lines, check, timings, source };
+  if (check.blocking) return { outPath: null, lines, check, timings, source, stills: [] };
 
   // One full-quality pass on the original.
   const settings = await clock("full-quality render", () => renderFinal(srcPath, assPath, outPath, log));
@@ -279,7 +316,7 @@ async function captionJob(srcPath, workDir, { apiKey, log = () => {} } = {}) {
     check.blocking = isBlocking(check);
   }
   check.final = { settings, spotChecked: spot.total, width: source.width, height: source.height, timings };
-  return { outPath, lines, check, timings, source };
+  return { outPath, lines, check, timings, source, stills };
 }
 
 /** Old single-step entry point (kept for local scripts). */
