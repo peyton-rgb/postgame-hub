@@ -10,6 +10,7 @@
 // ============================================================
 
 import { createServiceSupabase } from "@/lib/supabase";
+import { usableCaptionLines } from "@/lib/admin/content/caption-jobs";
 
 const STUCK_AFTER_MS = 30 * 60 * 1000;   // a big 4K file can take 10+ minutes
 
@@ -43,7 +44,7 @@ export async function startNextCaptionJob(origin: string): Promise<void> {
 
   const { data: next } = await supabase
     .from("caption_jobs")
-    .select("id, drive_file_id")
+    .select("id, drive_file_id, lines")
     .eq("status", "queued")
     .order("created_at", { ascending: true })
     .limit(1)
@@ -64,8 +65,11 @@ export async function startNextCaptionJob(origin: string): Promise<void> {
   fetch(`${workerUrl}/captions`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-ffmpeg-secret": workerSecret },
+    // A row re-queued from the Fix captions screen already has its lines: send
+    // them so the worker re-renders from those and doesn't transcribe again.
     body: JSON.stringify({ driveFileId: next.drive_file_id, jobId: next.id,
-                           callbackUrl: `${origin}/api/caption-jobs/callback` }),
+                           callbackUrl: `${origin}/api/caption-jobs/callback`,
+                           ...(usableCaptionLines(next.lines) ? { lines: next.lines } : {}) }),
   }).catch((e) => console.error("[caption-jobs] worker fire failed:", e?.message));
   // Give the request a moment to leave before the serverless function freezes.
   await new Promise((r) => setTimeout(r, 300));

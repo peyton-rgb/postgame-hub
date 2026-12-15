@@ -4,6 +4,7 @@
 // A folder link queues every video in it; they run one at a time.
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import type { CaptionJob } from "@/lib/admin/content/caption-jobs";
 import { friendlyCaptionError } from "@/lib/admin/content/caption-jobs";
 
@@ -98,6 +99,11 @@ export function CaptionsTool({ initialJobs }: { initialJobs: CaptionJob[] }) {
                       Open in Drive
                     </a>
                   )}
+                  {/* Move a line off someone's face, retype a word, leave a note → re-render. */}
+                  <Link href={`/admin/content/captions/${j.id}`}
+                        className="rounded-lg border-2 border-[#D73F09] px-3 py-1.5 font-bold text-[#D73F09] hover:bg-[#D73F09]/5">
+                    Fix captions
+                  </Link>
                 </>
               )}
               {j.status === "failed" && <span className="font-semibold text-status-bad">Needs a look</span>}
