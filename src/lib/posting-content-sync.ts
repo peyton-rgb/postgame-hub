@@ -32,6 +32,7 @@ import { isPosted } from '@/lib/posting-packages';
 import {
   folderIdFromLink,
   isChecked,
+  isSkippedFolder,
   parseSheetDate,
   pickContent,
   type FolderFile,
@@ -127,7 +128,8 @@ async function readSheet(target: ContentTarget): Promise<SheetAthlete[]> {
   return out;
 }
 
-/** Every file in the folder and the folders inside it (e.g. "Video", "Photos"). */
+/** Every file in the folder and the folders inside it (e.g. "Video", "Photos"),
+ *  except folders of old cuts such as "Old - Do NOT Use". */
 async function listFolderFiles(folderId: string): Promise<(FolderFile & { size: number })[]> {
   const drive = getDriveClient();
   const files: (FolderFile & { size: number })[] = [];
@@ -147,7 +149,7 @@ async function listFolderFiles(folderId: string): Promise<(FolderFile & { size: 
       for (const f of data.files ?? []) {
         if (!f.id || !f.name || !f.mimeType) continue;
         if (f.mimeType === 'application/vnd.google-apps.folder') {
-          if (depth < 2) queue.push({ id: f.id, depth: depth + 1 });
+          if (depth < 2 && !isSkippedFolder(f.name)) queue.push({ id: f.id, depth: depth + 1 });
         } else {
           files.push({ id: f.id, name: f.name, mimeType: f.mimeType, modifiedTime: f.modifiedTime, size: Number(f.size ?? 0) });
         }
