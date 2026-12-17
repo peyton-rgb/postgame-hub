@@ -69,6 +69,14 @@ export function pickContent(files: FolderFile[]): ContentPick {
   };
 }
 
+/**
+ * Folders whose files must never reach a posting page: old cuts parked in
+ * "Old - Do NOT Use", "Archive", "Old", "Unused" and the like.
+ */
+export function isSkippedFolder(name: string): boolean {
+  return /\b(old|archived?|unused|do\s*not\s*use|don'?t\s*use)\b/i.test(name);
+}
+
 /** A ticked Google Sheets checkbox reads back as TRUE. */
 export function isChecked(cell: unknown): boolean {
   return String(cell ?? '').trim().toUpperCase() === 'TRUE';

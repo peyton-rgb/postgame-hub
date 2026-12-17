@@ -7,6 +7,7 @@ import {
   newestVersions,
   versionOf,
   isChecked,
+  isSkippedFolder,
   folderIdFromLink,
   parseSheetDate,
   type FolderFile,
@@ -86,4 +87,13 @@ test("sheet dates, written the way Dom writes them", () => {
   assert.equal(parseSheetDate("", today), null);
   assert.equal(parseSheetDate("TBD", today), null);
   assert.equal(parseSheetDate("2/30", today), null);
+});
+
+test("folders of old cuts are skipped; normal folders are not", () => {
+  for (const n of ["Old - Do NOT Use", "old", "OLD CUTS", "Archive", "Archived", "Unused", "Do not use", "Don't use"]) {
+    assert.equal(isSkippedFolder(n), true, n);
+  }
+  for (const n of ["Video", "Photos", "Golden hour", "Bold shots", "Reels"]) {
+    assert.equal(isSkippedFolder(n), false, n);
+  }
 });
