@@ -29,7 +29,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createServiceSupabase } from '@/lib/supabase';
 import { createServerSupabase } from '@/lib/supabase-server';
 import { getHubStaff } from '@/lib/staff-auth';
-import { downloadAndUpload, getDriveClient, removeUpload, sanitizeFileName } from '@/lib/drive-import';
+import { getDriveClient, removeUpload, sanitizeFileName, streamDriveFileToStorage } from '@/lib/drive-import';
 import {
   PHOTO_COLUMNS,
   STAFF_PACKAGE_COLUMNS,
@@ -40,11 +40,12 @@ import {
 } from '@/lib/posting-packages';
 
 export const dynamic = 'force-dynamic';
-export const maxDuration = 60;
+// The copy streams Drive → Storage (no in-memory buffer), so a big video is
+// limited by transfer time, not memory. 300 s covers a 500 MB file with room.
+export const maxDuration = 300;
 
-// The bucket allows 500 MB; the copy runs inside one 60s function, so stop
-// well short of that rather than time out halfway.
-const MAX_BYTES = 300 * 1024 * 1024;
+// Matches the campaign-media bucket's own 500 MB limit.
+const MAX_BYTES = 500 * 1024 * 1024;
 
 const SLOTS: Slot[] = ['video', 'cover', 'photo'];
 const DRIVE_ID = /^[A-Za-z0-9_-]{10,200}$/;
@@ -141,7 +142,7 @@ export async function POST(
   const service = createServiceSupabase();
   let publicUrl: string;
   try {
-    ({ publicUrl } = await downloadAndUpload(service, { fileId: driveFileId, fileName, storagePath }));
+    ({ publicUrl } = await streamDriveFileToStorage({ fileId: driveFileId, storagePath }));
   } catch (err: any) {
     console.error('[posting attach] copy failed:', err?.message || err);
     return NextResponse.json({ error: err?.message || 'Copying from Drive failed.' }, { status: 500 });
