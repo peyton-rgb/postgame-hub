@@ -107,8 +107,11 @@ export async function streamDriveFileToStorage(opts: {
   );
   const source = download.data as unknown as Readable;
 
-  const base = process.env.NEXT_PUBLIC_SUPABASE_URL!;
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY!;
+  // .trim(): the Vercel value of NEXT_PUBLIC_SUPABASE_URL ends in a newline.
+  // supabase-js strips it; a hand-built URL must too, or the saved public URL
+  // carries a "\n" (Kyle Kasper's page, 2026-12-17).
+  const base = (process.env.NEXT_PUBLIC_SUPABASE_URL ?? "").trim().replace(/\/+$/, "");
+  const key = (process.env.SUPABASE_SERVICE_ROLE_KEY ?? "").trim();
   const encodedPath = opts.storagePath.split("/").map(encodeURIComponent).join("/");
   const headers: Record<string, string> = {
     Authorization: `Bearer ${key}`,
