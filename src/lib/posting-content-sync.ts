@@ -27,7 +27,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { getGoogleAuth } from '@/lib/google-auth';
 import { createServiceSupabase } from '@/lib/supabase';
 import { createLiveServiceSupabase } from '@/lib/supabase-server';
-import { downloadAndUpload, getDriveClient, removeUpload, sanitizeFileName } from '@/lib/drive-import';
+import { getDriveClient, removeUpload, sanitizeFileName, streamDriveFileToStorage } from '@/lib/drive-import';
 import { isPosted } from '@/lib/posting-packages';
 import {
   folderIdFromLink,
@@ -42,8 +42,18 @@ type ContentTarget = {
   label: string;
   spreadsheetId: string;
   tab: string;
-  /** Header of the column holding the athlete's IG handle. */
-  handleHeader: string;
+  /**
+   * How a sheet row is matched to a posting page.
+   *   handle — the IG handle column vs posting_packages.ig_handle
+   *   name   — the athlete name column vs posting_packages.athlete_name
+   *            (for sheets with no handle column, like Cane's x Dr Pepper)
+   */
+  matchBy: 'handle' | 'name';
+  /** Header of the matching column: the IG handle, or the athlete's name.
+   *  If that column is empty but the one to its right has no header (a
+   *  "Name" title sitting over a merged pair of cells), the name is read
+   *  from the right-hand cell. */
+  matchHeader: string;
   /** Header of the cell that links to the athlete's Content folder. */
   contentHeader: string;
   /** The approval checkbox column. Matched by how the header STARTS. */
@@ -60,21 +70,42 @@ const CONTENT_SYNC: Record<string, ContentTarget> = {
     label: 'LICK Energy · NIL Texas',
     spreadsheetId: '10THXtPJft7aT80fnf4Jj0JL7nf_FiDIcyavflNyDHhM',
     tab: 'Athlete List',
-    handleHeader: 'IG Username',
+    matchBy: 'handle',
+    matchHeader: 'IG Username',
     contentHeader: 'Content',
     approvedHeaderStartsWith: 'Brand Approved?',
     dateHeaders: { reel: 'Posting Date', feed: 'Posting Date #2' },
   },
+  // Raising Cane's x Dr Pepper (Caniac Ambassador) — Aaron's sheet,
+  // "Athlete Filming Schedule" tab. Titles are on row 3, names sit under
+  // "Name" one column over, and there is no handle column, so rows match
+  // posting pages by athlete name. "Brand Approved" is the checkbox column.
+  '6b979bf4-78f3-4ae1-aa0e-270302b57d91': {
+    label: "Raising Cane's x Dr Pepper",
+    spreadsheetId: '1bKK4IMT1wJRTIy1wqFpo6pLOacB89EkChsc4dgIb5Oo',
+    tab: 'Athlete Filming Schedule',
+    matchBy: 'name',
+    matchHeader: 'Name',
+    contentHeader: 'Content',
+    approvedHeaderStartsWith: 'Brand Approved',
+    dateHeaders: { reel: 'Posting Date' },
+  },
 };
 
-// The same ceiling the staff attach route uses for one copy.
-const MAX_BYTES = 300 * 1024 * 1024;
+// The same ceiling the staff attach route uses for one copy (the bucket's limit).
+const MAX_BYTES = 500 * 1024 * 1024;
 
 const norm = (v: unknown) => String(v ?? '').trim().toLowerCase();
 const normHandle = (v: unknown) => norm(v).replace(/^@/, '');
+/** "J'Koby  Williams " → "jkoby williams"; "George MacIntyre" = "George Macintyre". */
+const normName = (v: unknown) =>
+  norm(v).normalize('NFKD').replace(/[^a-z0-9 ]/g, '').replace(/\s+/g, ' ').trim();
+const matchKey = (target: ContentTarget, v: unknown) =>
+  target.matchBy === 'name' ? normName(v) : normHandle(v);
 
 type SheetAthlete = {
-  handle: string;
+  /** The handle or the normalized name, per the target's matchBy. */
+  key: string;
   approved: boolean;
   folderId: string | null;
   dates: Record<string, string>;
@@ -92,22 +123,37 @@ async function readSheet(target: ContentTarget): Promise<SheetAthlete[]> {
   });
   const rows = data.sheets?.[0]?.data?.[0]?.rowData ?? [];
   const cells = (i: number) => rows[i]?.values ?? [];
-  const headers = cells(0).map((c) => norm(c.formattedValue));
+
+  // The title row is the first one (of the top 10) holding the approval
+  // header — row 1 on most sheets, lower when a sheet has a banner on top.
+  const approvedTitle = norm(target.approvedHeaderStartsWith);
+  let headerRow = -1;
+  for (let i = 0; i < Math.min(rows.length, 10) && headerRow < 0; i++) {
+    if (cells(i).some((c) => norm(c.formattedValue).startsWith(approvedTitle))) headerRow = i;
+  }
+  if (headerRow < 0) {
+    throw new Error(`"${target.approvedHeaderStartsWith}" column not found in "${target.tab}"`);
+  }
+  const headers = cells(headerRow).map((c) => norm(c.formattedValue));
 
   const col = (header: string) => headers.indexOf(norm(header));
-  const handleCol = col(target.handleHeader);
+  const matchCol = col(target.matchHeader);
   const contentCol = col(target.contentHeader);
-  const approvedCol = headers.findIndex((h) => h.startsWith(norm(target.approvedHeaderStartsWith)));
-  if (handleCol < 0 || contentCol < 0 || approvedCol < 0) {
-    throw new Error(`sheet headers not found in "${target.tab}" (handle/content/approved)`);
+  const approvedCol = headers.findIndex((h) => h.startsWith(approvedTitle));
+  if (matchCol < 0 || contentCol < 0 || approvedCol < 0) {
+    throw new Error(`sheet headers not found in "${target.tab}" (${target.matchBy}/content/approved)`);
   }
+  // A title over a merged pair: the value lives in the untitled cell to its right.
+  const spillCol = headers[matchCol + 1] === '' ? matchCol + 1 : -1;
   const dateCols = Object.entries(target.dateHeaders).map(([key, header]) => [key, col(header)] as const);
 
   const out: SheetAthlete[] = [];
-  for (let i = 1; i < rows.length; i++) {
+  for (let i = headerRow + 1; i < rows.length; i++) {
     const row = cells(i);
-    const handle = normHandle(row[handleCol]?.formattedValue);
-    if (!handle) continue;
+    let raw = row[matchCol]?.formattedValue;
+    if (!String(raw ?? '').trim() && spillCol >= 0) raw = row[spillCol]?.formattedValue;
+    const key = matchKey(target, raw);
+    if (!key) continue;
     const content = row[contentCol];
     const link =
       content?.hyperlink ??
@@ -119,7 +165,7 @@ async function readSheet(target: ContentTarget): Promise<SheetAthlete[]> {
       if (c >= 0) dates[key] = String(row[c]?.formattedValue ?? '');
     }
     out.push({
-      handle,
+      key,
       approved: isChecked(row[approvedCol]?.formattedValue),
       folderId: folderIdFromLink(link),
       dates,
@@ -191,7 +237,7 @@ async function copyToStorage(
   file: FolderFile
 ) {
   const storagePath = `posting/${campaignId}/${packageId}/${slot}-${Date.now()}-${sanitizeFileName(file.name)}`;
-  const { publicUrl } = await downloadAndUpload(service, { fileId: file.id, fileName: file.name, storagePath });
+  const { publicUrl } = await streamDriveFileToStorage({ fileId: file.id, storagePath });
   return { publicUrl, storagePath };
 }
 
@@ -229,9 +275,11 @@ async function syncCampaign(
   const hasPhotos = new Set((photoData ?? []).map((r: { package_id: string }) => r.package_id));
 
   for (const athlete of athletes) {
-    const mine = packages.filter((p) => normHandle(p.ig_handle) === athlete.handle && !isPosted(p));
+    const mine = packages.filter(
+      (p) => matchKey(target, target.matchBy === 'name' ? p.athlete_name : p.ig_handle) === athlete.key && !isPosted(p)
+    );
     if (!mine.length) continue;
-    const name = mine[0].athlete_name ?? athlete.handle;
+    const name = mine[0].athlete_name ?? athlete.key;
     const reel = mine.find((p) => p.deliverable_key === 'reel');
     const feed = mine.find((p) => p.deliverable_key === 'feed');
 
